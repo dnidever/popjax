@@ -1,0 +1,164 @@
+"""Resample isochrones onto equivalent evolutionary points (EEPs).
+
+PARSEC CMD-style isochrones (as loaded by ``chronos.isochrone.load()``) are
+tabulated at adaptively chosen initial masses with a phase LABEL, but no EEPs.
+Here each isochrone is split into segments by LABEL and every segment is
+resampled to a fixed number of points equally spaced in a CMD-like path
+length (MIST-style "equal distance" EEPs).  After resampling, EEP number k
+means the same evolutionary point at every (age, [M/H]) node, so the grid can
+be interpolated (or emulated) at fixed EEP.
+
+Default segments (HB / CHeB and later are masked for now):
+
+====  ==============  =======  =====================================
+seg   PARSEC labels   n EEPs   meaning
+====  ==============  =======  =====================================
+0     0, 1            200      (PMS +) main sequence, up to end of MS
+1     2               80       subgiant branch / Hertzsprung gap
+2     3               200(+1)  red giant branch, last point = RGB tip
+====  ==============  =======  =====================================
+
+Segment k ends where segment k+1 starts, so EEPs are continuous across
+segment boundaries; the boundary point belongs to the later segment.
+
+Stored quantities per EEP (``QUANTITIES``):
+
+* ``logTe``, ``logL``, ``logg``
+* ``logMcur``: log10 current mass
+* ``logMini``: log10 initial mass
+* ``logdMini``: log10 of the initial-mass interval [M(e-1/2), M(e+1/2)] that
+  EEP e represents.  The IMF weight of an EEP is the IMF integrated over that
+  interval.  Storing the interval itself (not only Mini) matters on the RGB,
+  where the whole branch spans ~1e-3 Msun of initial mass and differences of
+  interpolated Mini would be useless.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy.interpolate import PchipInterpolator
+
+PARSEC_SEGMENTS = (((0, 1), 200), ((2,), 80), ((3,), 200))
+QUANTITIES = ("logTe", "logL", "logg", "logMcur", "logMini", "logdMini")
+# path-length weights for (logTe, logL, logMini): roughly mag per dex, so the
+# EEPs are spread evenly along the isochrone in a (colour, magnitude) sense.
+DEFAULT_WEIGHTS = (8.0, 2.5, 1.0)
+
+
+def neep(segments=PARSEC_SEGMENTS) -> int:
+    return int(sum(n for _, n in segments) + 1)
+
+
+def segment_bounds(segments=PARSEC_SEGMENTS):
+    """List of (start, stop) EEP index ranges of each segment (stop exclusive,
+    last segment includes its end point)."""
+    out, i0 = [], 0
+    for k, (_, n) in enumerate(segments):
+        stop = i0 + n + (1 if k == len(segments) - 1 else 0)
+        out.append((i0, stop))
+        i0 += n
+    return out
+
+
+def _path(logte, logl, logmini, weights):
+    wt, wl, wm = weights
+    d = np.sqrt((wt * np.diff(logte)) ** 2 + (wl * np.diff(logl)) ** 2 + (wm * np.diff(logmini)) ** 2)
+    return np.concatenate([[0.0], np.cumsum(d)])
+
+
+def iso_to_eep(mini, logte, logl, logg, mcur, label, mags=None,
+               segments=PARSEC_SEGMENTS, weights=DEFAULT_WEIGHTS):
+    """Resample one isochrone onto EEPs.
+
+    Parameters
+    ----------
+    mini, logte, logl, logg, mcur, label : array
+        Isochrone columns, ordered by increasing initial mass.
+    mags : dict of name -> array, optional
+        Magnitudes to resample as well.
+
+    Returns
+    -------
+    values : (neep, len(QUANTITIES)) array
+    magvals : (neep, nmags) array or None
+    """
+    mini = np.asarray(mini, float)
+    label = np.asarray(label)
+    mags = mags or {}
+    magnames = list(mags)
+    cols = np.column_stack([logte, logl, logg, np.log10(mcur), np.log10(mini)]
+                           + [np.asarray(mags[m], float) for m in magnames])
+    first = []
+    for labs, _ in segments:
+        idx = np.where(np.isin(label, labs))[0]
+        if len(idx) < 2:
+            raise ValueError(f"segment with labels {labs} has <2 points")
+        first.append(idx[0])
+    last = np.where(np.isin(label, segments[-1][0]))[0][-1]
+    if np.any(np.diff(first) <= 0):
+        raise ValueError("segments out of order")
+
+    nseg = len(segments)
+    ne = neep(segments)
+    out = np.zeros((ne, cols.shape[1]))
+    dmini = np.zeros(ne)
+    carry = 0.0
+    i0 = 0
+    for k, (_, n) in enumerate(segments):
+        lo = first[k]
+        hi = first[k + 1] if k < nseg - 1 else last
+        c = cols[lo:hi + 1]
+        d = _path(c[:, 0], c[:, 1], c[:, 4], weights)
+        keep = np.concatenate([[True], np.diff(d) > 0])
+        c, d = c[keep], d[keep]
+        if len(d) < 2:
+            raise ValueError("degenerate segment")
+        L = d[-1]
+        de = np.linspace(0.0, L, n + 1)
+        interp = PchipInterpolator(d, c, axis=0)
+        ce = interp(de)
+        mi = PchipInterpolator(d, 10 ** c[:, 4])
+        half = np.clip(np.concatenate([[0.0], 0.5 * (de[1:] + de[:-1]), [L]]), 0, L)
+        mh = mi(half)
+        dm = np.diff(mh)  # n+1 intervals: [0,h1], [h1,h2], ..., [hn,L]
+        nkeep = n + 1 if k == nseg - 1 else n
+        out[i0:i0 + nkeep] = ce[:nkeep]
+        dmini[i0:i0 + nkeep] = dm[:nkeep]
+        dmini[i0] += carry  # left half of the boundary EEP lies in the previous segment
+        carry = dm[n]
+        i0 += n
+    dmini = np.maximum(dmini, 1e-30)
+    vals = np.column_stack([out[:, :5], np.log10(dmini)])
+    magvals = out[:, 5:] if magnames else None
+    return vals, magvals
+
+
+def build_eep_grid_parsec(table, min_logage=7.05, magnames=("DECAM_GMAG", "DECAM_RMAG", "DECAM_IMAG", "DECAM_ZMAG"),
+                          segments=PARSEC_SEGMENTS, weights=DEFAULT_WEIGHTS):
+    """Build an EEP grid from a chronos/PARSEC isochrone table.
+
+    Returns dict with logage (na,), mh (nm,), values (na,nm,neep,nq),
+    mags (na,nm,neep,nmag), magnames, quantities, mbol (na,nm,neep).
+    """
+    la_all = np.unique(np.asarray(table["LOGAGE"]))
+    mh = np.unique(np.asarray(table["MH"]))
+    la = la_all[la_all >= min_logage]
+    ne = neep(segments)
+    values = np.zeros((len(la), len(mh), ne, len(QUANTITIES)), np.float64)
+    mags = np.zeros((len(la), len(mh), ne, len(magnames) + 1), np.float64)
+    tla = np.asarray(table["LOGAGE"])
+    tmh = np.asarray(table["MH"])
+    for i, a in enumerate(la):
+        for j, m in enumerate(mh):
+            s = (tla == a) & (tmh == m)
+            t = {c: np.asarray(table[c])[s] for c in ["MINI", "LOGTE", "LOGL", "LOGG", "MASS", "LABEL", "MBOLMAG", *magnames]}
+            o = np.argsort(t["MINI"], kind="stable")
+            t = {c: v[o] for c, v in t.items()}
+            mg = {"MBOLMAG": t["MBOLMAG"], **{n: t[n] for n in magnames}}
+            v, mv = iso_to_eep(t["MINI"], t["LOGTE"], t["LOGL"], t["LOGG"], t["MASS"], t["LABEL"],
+                               mags=mg, segments=segments, weights=weights)
+            values[i, j] = v
+            mags[i, j] = mv
+    return dict(logage=la, mh=mh, values=values, mags=mags[..., 1:], mbol=mags[..., 0],
+                magnames=list(magnames), quantities=list(QUANTITIES),
+                segments=[n for _, n in segments])

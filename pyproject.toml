@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "popjax"
+version = "0.0.1"
+description = "Fast, differentiable synthetic stellar populations in JAX for fitting CMDs (SFH, IMF, binaries, isochrone corrections)"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "David Nidever" }]
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "jax", "astropy"]
+
+[project.optional-dependencies]
+emulator = ["optax"]
+dev = ["pytest", "optax", "matplotlib"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

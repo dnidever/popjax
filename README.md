@@ -1,3 +1,31 @@
 # popjax
 
 Fast, differentiable synthetic stellar populations in JAX (SFH, IMF, binaries, isochrone corrections) for fitting CMDs.
+
+popjax is a new, standalone code. It replaces the precomputed Monte Carlo
+"mother file" approach of `thestorm` with analytic deposition of isochrone
+points into Hess diagrams, so that the SFH, IMF slopes, binary fraction,
+distance, reddening and (later) empirical isochrone corrections can all be
+fit together with gradient-based samplers (HMC/NUTS).
+
+## Status
+
+Stage 1: isochrone representation.
+
+* `popjax.eep`: resample PARSEC (chronos) isochrones onto EEPs
+  (MS / SGB / RGB up to the tip; HB and later masked for now).
+* `popjax.isogrid.EEPGrid`: dense EEP grid with jit/grad/vmap-able
+  bilinear or C1 cubic-Hermite interpolation in (log age, [M/H]).
+* `popjax.emulator`: small pure-JAX MLP (used for the grid-vs-emulator study
+  and the bolometric-correction prototype).
+* `docs/isochrone_representation.md`: grid vs neural emulator comparison and
+  recommendation.
+* `benchmarks/iso_compare.py`: reproduces the numbers in that document
+  (run on Tempest, see `benchmarks/tempest/`).
+
+## Install
+
+```bash
+pip install -e ".[dev]"
+pytest
+```

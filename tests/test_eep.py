@@ -1,0 +1,35 @@
+import numpy as np
+import pytest
+
+from popjax.eep import iso_to_eep, neep, PARSEC_SEGMENTS
+
+
+def fake_iso(n=300):
+    mini = np.linspace(0.1, 1.0, n) ** 1.0
+    mini[-80:] = 0.95 + np.linspace(0, 1e-3, 80)  # giants: tiny mass range
+    label = np.r_[np.ones(n - 120, int), np.full(40, 2), np.full(80, 3)]
+    logte = np.r_[np.linspace(3.5, 3.8, n - 120), np.linspace(3.8, 3.7, 40), np.linspace(3.7, 3.6, 80)]
+    logl = np.r_[np.linspace(-2.5, 0.5, n - 120), np.linspace(0.5, 0.7, 40), np.linspace(0.7, 3.3, 80)]
+    mini[n - 120:n - 80] = np.linspace(mini[n - 121] + 1e-3, 0.95 - 1e-5, 40)
+    return mini, logte, logl, 4 - logl, mini * 0.99, label
+
+
+def test_shapes_and_mass_conservation():
+    mini, te, l, g, mc, lab = fake_iso()
+    v, _ = iso_to_eep(mini, te, l, g, mc, lab)
+    assert v.shape == (neep(PARSEC_SEGMENTS), 6)
+    # endpoints reproduced
+    assert np.isclose(10 ** v[0, 4], mini[0])
+    assert np.isclose(10 ** v[-1, 4], mini[-1])
+    assert np.isclose(v[-1, 1], l[-1])
+    # IMF intervals sum to the full initial-mass range
+    assert np.isclose(np.sum(10 ** v[:, 5]), mini[-1] - mini[0], rtol=1e-8)
+    # Mini monotone along EEPs
+    assert np.all(np.diff(v[:, 4]) >= 0)
+
+
+def test_missing_segment_raises():
+    mini, te, l, g, mc, lab = fake_iso()
+    lab[lab == 3] = 4
+    with pytest.raises(ValueError):
+        iso_to_eep(mini, te, l, g, mc, lab)
