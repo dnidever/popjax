@@ -1,0 +1,29 @@
+#!/bin/bash
+#SBATCH -J popjax-tracks
+#SBATCH -A group-davidnidever
+#SBATCH -p unsafe
+#SBATCH --requeue
+#SBATCH -c 16
+#SBATCH --mem=64G
+#SBATCH -t 06:00:00
+#SBATCH -o /home/group/davidnidever/popjax/logs/%x-%j.out
+# Isochrones from MIST EEP tracks: cache -> bc -> compare -> build -> holdout.
+# Every step skips outputs that exist, so the job can be requeued.
+set -euo pipefail
+P=/home/group/davidnidever/popjax
+export PYTHONNOUSERSITE=1 PYTHONPATH=$HOME/projects/dlnpyutils OMP_NUM_THREADS=16
+PY="$P/env/bin/python -I $P/repo/benchmarks/tracks_validate.py"
+W=$P/work_tracks; mkdir -p $W
+STEPS=${STEPS:-cache bc compare build holdout}
+for s in $STEPS; do
+  echo "== $s $(date)"
+  case $s in
+    cache)   $PY cache --trackroot $P/mist/v1.2/tracks --cachedir $W/cache --nproc 15 ;;
+    bc)      $PY bc --bcdir $P/mist/bc_v1/DECam --out $W/bc_decam.npz ;;
+    compare) $PY compare --cachedir $W/cache --isodir $P/mist/v1.2/MIST_v1.2_vvcrit0.4_DECam --bc $W/bc_decam.npz --out $W/compare.json ;;
+    build)   $PY build --cachedir $W/cache --out $W/grid_d001.npz --dlogage 0.01 --nproc 15 ;;
+    holdout) $PY holdout --grid $W/grid_d001.npz --bc $W/bc_decam.npz --out $W/holdout.json ;;
+    export)  $PY export --grid $W/grid_d001.npz --out $W/mist_v12_eepgrid_d002.npz --stride 2 ;;
+  esac
+done
+echo "== done $(date)"

@@ -14,13 +14,18 @@ Stage 1: isochrone representation.
 
 * `popjax.eep`: resample PARSEC (chronos) isochrones onto EEPs
   (MS / SGB / RGB up to the tip; HB and later masked for now).
+* `popjax.mist` / `popjax.tracks`: MIST isochrones, and isochrones built at
+  any age from the MIST EEP tracks (the production grid is 0.02 dex in
+  log age, 7.0–10.2, 15 [Fe/H]).
+* `popjax.bc.BCTable`: MIST bolometric-correction tables, interpolated in JAX
+  in (logTe, logg, [Fe/H], A_V).
 * `popjax.isogrid.EEPGrid`: dense EEP grid with jit/grad/vmap-able
   bilinear or C1 cubic-Hermite interpolation in (log age, [M/H]).
 * `popjax.emulator`: small pure-JAX MLP (used for the grid-vs-emulator study
   and the bolometric-correction prototype).
 * `docs/isochrone_representation.md`: grid vs neural emulator comparison and
   recommendation.
-* `benchmarks/iso_compare.py`: reproduces the numbers in that document
+* `benchmarks/iso_compare.py`, `benchmarks/tracks_validate.py`: reproduce the numbers in that document
   (run on Tempest, see `benchmarks/tempest/`).
 
 ## Install

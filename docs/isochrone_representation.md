@@ -1,7 +1,8 @@
 # Isochrone representation for popjax: EEP grid vs. neural emulator
 
-*Stage-1 design study, 2026-12-26. Numbers from `benchmarks/iso_compare.py`,
-run on Tempest. Raw results: `docs/results/{parsec,mist}_results.json`. Full tables:
+*Stage-1 design study, 2026-12-26 (section 4, isochrones built from MIST EEP
+tracks, added 2026-12-27). Numbers from `benchmarks/iso_compare.py` and
+`benchmarks/tracks_validate.py`, run on Tempest. Raw results: `docs/results/{parsec,mist}_results.json`. Full tables:
 `docs/results/tables.md`.*
 
 ## Answer
@@ -28,6 +29,11 @@ a neural emulator for the isochrones.**
   representation.** At the coarser PARSEC spacing (0.12 dex in log age, 0.25 dex
   in [M/H]) neither method reaches 0.01 mag. Both fail in the same places. A
   network cannot recover information the training grid does not contain.
+
+**Update (section 4):** popjax now builds its own isochrones from the MIST EEP
+tracks, at 0.02 dex in age. With that density, the grid interpolates held-out
+ages to ≤ 2 mmag median (p90 ≤ 13 mmag) in every phase, including the RGB
+transition. Photometry uses MIST's own BC tables.
 
 The empirical-correction argument for an emulator does not hold (see
 [below](#does-the-planned-empirical-correction-favour-an-emulator)): a residual
@@ -259,6 +265,155 @@ grid makes such points visible and easy to fix (flag the node and interpolate
 over it); an emulator silently absorbs them into its weights. A QA pass over the
 source grid belongs in the grid builder.
 
+## 4. Isochrones from MIST EEP tracks (stage 1b, 2026-12-27)
+
+The results above show that the remaining errors come from how finely the
+published isochrones are sampled in age, mainly through the RGB transition.
+MIST also publishes the **EEP tracks** the isochrones are made from, so popjax
+now builds its own isochrones at any age (`popjax.tracks`). Numbers are from
+`benchmarks/tracks_validate.py` (Tempest job `benchmarks/tempest/tracks.sbatch`).
+Raw results: `docs/results/mist_tracks_{vs_published,holdout,build}.json`.
+
+### Method
+
+* **Input.** The 15 MIST v1.2 track sets (v/vcrit = 0.4, [Fe/H] −4.0 to +0.5;
+  196 masses from 0.1 to 300 M☉, 1710 EEPs). They are 1.6 GB compressed and
+  8.2 GB unpacked on Tempest, in `/home/group/davidnidever/popjax/mist/v1.2/tracks/`.
+  The cache that popjax reads is one npz per [Fe/H].
+* **Building an isochrone** (`make_isochrones`):
+  1. At each EEP, take the tracks that reach it.
+  2. Find the initial mass at which log age equals the target age, between
+     the two bracketing tracks.
+  3. Interpolate logTe, logL, logg, current mass and surface [Fe/H] at that
+     mass.
+
+  This is the same procedure as MIST's own `iso` code. The low-mass end is
+  anchored on the 0.1 M☉ track itself, at a fractional EEP (see the jitter
+  problem below).
+* **Interpolation in mass is linear in log M by default.** That reproduces the
+  published MIST isochrones, as the comparison below shows. PCHIP overshoots
+  at the ZAMS kink (EEP 202) by up to 0.08 mag. Using PCHIP only for the
+  age–mass relation ("hybrid") made the CMD and the counts slightly worse.
+* **The grid.** The isochrones go through the same `mist_labels` →
+  `iso_to_eep` resampling as before (481 popjax EEPs). One extra stored
+  quantity, `dFeH` (surface minus initial [Fe/H]), feeds the BCs.
+* **Speed.** A grid at 0.01 dex in log age (7.0–10.2: 321 ages × 15 [Fe/H] =
+  4815 isochrones) builds in **11 s** on 15 cores. No node failed resampling.
+* **Production grid** (`mist_v12_eepgrid_d002.npz`, 0.02 dex in age:
+  161 × 15 × 481 × 7): 32.5 MB in memory, 28.9 MB on disk.
+
+### Photometry: MIST BC tables (`popjax.bc`)
+
+The prototype BC network is replaced by MIST's v1 BC tables, interpolated in
+JAX (`BCTable`).
+
+* **Grid.** The tables are a full rectangular grid: 70 Teff (2500 K–1e6 K) ×
+  26 logg × 13 A_V (0–6, R_V = 3.1) × 18 [Fe/H]. In memory that is 6.8 MB
+  (float32, 4 DECam bands); the file is 2.3 MB.
+* **Interpolation.** Cubic Hermite in log Teff and logg, linear in [Fe/H] and
+  A_V, as one combined gather. It is jit-, grad- and vmap-friendly.
+  Magnitudes are M = 4.74 − 2.5 log L − BC.
+* **Accuracy.** Applied to the published isochrones' own Teff, logg and
+  surface [Fe/H], the BCs reproduce MIST's DECam magnitudes:
+
+  | | g−i | i |
+  |---|---|---|
+  | median over isochrones | 0.3–1.4 mmag | ≤ 1 mmag |
+  | worst point per isochrone, typically | 5–21 mmag | 4–17 mmag |
+
+  The worst points are the coolest M dwarfs (Teff ≈ 3400 K, where the
+  table steps from 3200 to 3500 K). There MIST evidently interpolates a
+  little differently. Linear-in-Teff and initial-[Fe/H] variants are no closer
+  overall.
+* **Reddening.** It now enters as BC(A_V), with no fixed extinction law.
+
+### Check: track-built vs. published isochrones (same ages)
+
+* **HR diagram.** Perpendicular distance in a (8 logTe, 2.5 logL) ≈ mag metric,
+  EEP 202–605, built with linear interpolation, at log age 8.5–10 and [Fe/H] −1
+  and 0: **median 0.0 mmag, p95 1–8 mmag, max 11–23 mmag.**
+* **Full chain** (tracks → isochrone → BC table) vs. the published DECam
+  photometry, per isochrone: median perpendicular distance 0.5–2 mmag. The
+  worst point per isochrone is typically 15–30 mmag (coolest M dwarfs and
+  the ZAMS kink).
+* **The glitched published node is fine here.** Log age 9.75, [Fe/H] −3.5
+  (section 3) is the single worst case in the comparison: the published
+  isochrone stops at EEP 526, while the track-built one runs to EEP 808. So
+  the glitch is in the published isochrone, not in the tracks.
+* **What fixed-EEP comparisons mean.** At fixed EEP the published and rebuilt
+  points can differ by up to 0.05–0.1 dex in L on the upper MS. That is a
+  shift *along* the sequence, not off it. Rebuilding from every other track
+  moves points by the same amount.
+* **Floor from the track spacing.** The track mass spacing itself limits the
+  shape to ~5 mmag (p95) and 10–30 mmag (max). This is a property of the
+  model set.
+
+### Held-out test on the dense grid
+
+The test holds out every k-th age of the 0.01 dex grid and interpolates it,
+cubic, from the rest. Photometry comes from the BC table, and the metric is
+the perpendicular (g−i, i) distance.
+
+Each cell is the median / p90, over isochrones, of the per-isochrone worst
+error in that phase (mmag):
+
+| training Δlog age | log age | TO | SGB | lower RGB | upper RGB | tip |
+|---|---|---|---|---|---|---|
+| 0.02 | 7.0–8.0 | 0.8 / 5 | 0.5 / 7 | 0.3 / 2 | 0.2 / 5 | 0.4 / 8 |
+| 0.02 | 8.0–8.9 | 0.8 / 8 | 2.0 / 13 | 0.4 / 5 | 0.2 / 11 | 0.4 / 13 |
+| 0.02 | **8.9–9.35** | 1.2 / 4 | 1.5 / 7 | **1.3 / 8** | **0.2 / 5** | **0.4 / 12** |
+| 0.02 | 9.35–10.2 | 0.2 / 2 | 0.3 / 2 | 0.8 / 4 | 0.1 / 0 | 0.0 / 0 |
+| 0.05 | 8.9–9.35 | 1.9 / 6 | 1.7 / 12 | 2.3 / 22 | 0.5 / 19 | 1.3 / 24 |
+| 0.05 | 9.35–10.2 | 0.3 / 4 | 0.6 / 2 | 1.1 / 7 | 0.2 / 1 | 0.1 / 1 |
+| 0.10 | 7.0–8.0 | 5.5 / 17 | 3.8 / 33 | 2.4 / 33 | 3.6 / 130 | 4.7 / 106 |
+| 0.10 | 8.9–9.35 | 2.8 / 8 | 3.5 / 19 | 3.9 / 52 | 1.6 / 49 | 3.1 / 56 |
+| 0.10 | 9.35–10.2 | 0.8 / 8 | 1.1 / 4 | 1.6 / 12 | 0.3 / 1 | 0.3 / 1 |
+
+* **The RGB transition is solved by density.** The 0.10 dex row matches the
+  published-isochrone split A from section 3 (lower RGB 3 / 43, tip 3 / 69),
+  which validates the comparison. At 0.02 dex every phase is ≤ 2 mmag median
+  and ≤ 13 mmag p90, at all ages 7.0–10.2.
+* **Lower MS.** 1.2–1.7 / 2–5 mmag. The first build gave 10–20 mmag here, and
+  the error got *worse* as the spacing got finer. The isochrone's first point
+  is the first integer EEP with a solution, so its mass jumped between 0.100
+  and 0.103 M☉ from one age to the next. Anchoring the low end on the 0.1 M☉
+  track fixed it.
+* **[Fe/H] is now the limiting axis.** Holding out every other [Fe/H] (0.5 dex
+  training spacing) at full age density gives 3–65 mmag median and 100–400
+  mmag p90. The tracks exist only at the 15 MIST [Fe/H] values, 0.25 dex apart
+  at best.
+
+### Star counts (phase-summed ΔMini)
+
+The per-EEP ΔMini on the lower RGB is noisy: 30–60% median error, as for the
+published grid. That doesn't matter for fitting: what enters the model is the
+summed weight per phase. Phase-summed ΔMini, interpolated vs. truth,
+median / p90 relative error:
+
+| training Δlog age | log age | TO | SGB | lower RGB | upper RGB |
+|---|---|---|---|---|---|
+| 0.02 | 9.35–10.2 | 0.1 / 0.3% | 0.5 / 1.5% | 0.8 / 2.0% | 0.6 / 1.6% |
+| 0.10 | 9.35–10.2 | 0.2 / 1.3% | 0.7 / 2.0% | 1.0 / 2.3% | 0.7 / 2.6% |
+| 0.02 | 8.9–9.35 | 0.2 / 0.9% | 1.6 / 7.6% | 1.3 / 5.6% | 1.6 / 9.1% |
+| 0.02 | 8.0–8.9 | 0.1 / 1.5% | 2.8 / 27% | 2.1 / 26% | 2.3 / 30% |
+
+* **Old populations.** Counts are good to ~1%.
+* **Below log age 8.9.** Post-MS counts scatter by a few percent, with tails of
+  20–30%, and a finer age grid barely helps. The cause is in the source:
+  each post-MS phase's mass interval is piecewise constant in age and jumps
+  by 3–8% whenever the turnoff mass crosses a track mass. Linear
+  interpolation in mass makes dt/dM piecewise constant. The published MIST
+  isochrones have the same steps.
+* **Fix (deposition-engine stage).** Compute post-MS weights from track
+  lifetimes (N ∝ IMF × Δt / (dt/dM), with dt/dM taken smooth across tracks)
+  rather than from isochrone ΔMini.
+
+### Compute
+
+About 22 core-hours on `unsafe`: five 16-core jobs (one crashed in 4 min, one
+cancelled at 49 min, three of ~10 min), plus a few minutes of diagnostics on
+the login node.
+
 ## Does the planned empirical correction favour an emulator?
 
 The planned corrections are δcolour and δmag as smooth functions of
@@ -301,20 +456,20 @@ above.
    by the same code. BaSTI-IAC, which thestorm's mother file uses, can be added
    the same way (its tracks have key points) for the regression test against
    thestorm.
-2. **Densify where needed.** The largest errors come from source sampling:
-   [M/H] (≤0.25 dex everywhere; 0.1 dex would be safer) and the RGB transition
-   (8.9–9.35). MIST provides **EEP tracks** (`*_EEPS.txz`, ~110 MB per [Fe/H]).
-   Building isochrones from tracks is interpolation in initial mass at fixed
-   EEP, which this code base already does, so a popjax isochrone builder can
-   produce any age grid. That is better than relying on pre-made isochrones.
-   Dense [Fe/H] still needs either more MIST track sets or interpolation
-   between tracks.
+2. **Densify where needed — age done (section 4).** Isochrones are now built
+   from the MIST EEP tracks at 0.02 dex in log age. That fixes the RGB
+   transition: ≤ 2 mmag median at every phase. **[Fe/H] is now the limiting
+   axis:** the tracks exist only at the 15 MIST values. Options: interpolate
+   tracks between [Fe/H] sets at fixed EEP and mass (Dotter's track
+   interpolation), or compute denser MIST track sets with MESA. Separately,
+   post-MS star counts below log age 8.9 inherit 3–8% steps from the track
+   mass spacing; take the weights from track lifetimes in the deposition
+   engine.
 3. **[α/M]:** add it as a fourth grid axis from MIST v2.5. The DECam isochrones
    (852 MB) are already on Tempest in `/home/group/davidnidever/popjax/mist/v2.5/`.
-4. **BC step:** replace the prototype BC network with MIST's BC tables
-   (`mist/bc_v2/DECam.txz`, on Tempest), interpolated in
-   (logTe, logg, [M/H], A_V). Reddening then enters through BC(A_V) rather than
-   a fixed extinction law.
+4. **BC step — done (section 4).** `popjax.bc.BCTable` interpolates MIST's v1
+   BC tables in (logTe, logg, [Fe/H], A_V). The v2 tables (`mist/bc_v2/`, with
+   an [α/Fe] axis) go with the v2.5 isochrones.
 5. **HB / AGB:** add ZAHB → TAHB → AGB segments from MIST's primary EEPs when
    the red clump and HB are needed. They are masked for now.
 6. **Next stage, after the plan is confirmed:** analytic Gaussian deposition +
@@ -334,5 +489,10 @@ repo):
     $S --dependency=afterok:$j2 benchmarks/tempest/iso_compare.sbatch eval
     python benchmarks/report_tables.py mist parsec > docs/results/tables.md   # locally
 
-Compute used for this study: ~130 core-hours on `unsafe`. The 12 MLP trainings
+For section 4 (track-built isochrones):
+
+    sbatch benchmarks/tempest/tracks.sbatch    # cache bc compare build holdout
+    sbatch --export=ALL,STEPS=export benchmarks/tempest/tracks.sbatch
+
+Compute used for sections 1–3: ~130 core-hours on `unsafe`. The 12 MLP trainings
 took 7.3 h × 16 cores; builds, BC training and evaluation took ~12 core-hours.
