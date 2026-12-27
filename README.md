@@ -23,6 +23,9 @@ Stage 1: isochrone representation; stage 2 (started): deposition engine.
   `popjax.model.CMDModel`): SFH components + IMF + binaries + distance +
   extinction + errors/completeness -> expected Hess diagram, differentiable
   end to end. See `docs/deposition_engine.md`.
+* Fitting (`popjax.fit`): Poisson posterior over SFH masses, distance, A_V,
+  IMF slopes and binary fraction; MAP (EM + L-BFGS + Fisher scoring) and
+  blackjax NUTS with Laplace preconditioning. See `docs/fitting.md`.
 * `popjax.isogrid.EEPGrid`: dense EEP grid with jit/grad/vmap-able
   bilinear or C1 cubic-Hermite interpolation in (log age, [M/H]).
 * `popjax.emulator`: small pure-JAX MLP (used for the grid-vs-emulator study
