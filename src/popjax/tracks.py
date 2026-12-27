@@ -107,6 +107,48 @@ class TrackSet:
             data = {str(k): f["d_" + str(k)] for k in f["names"]}
             return cls(f["mass"], data, f["nrow"], f["feh"], f["Yinit"], f["Zinit"])
 
+    def bad_tracks(self, tol=0.1, rows=(201, 453)):
+        """Tracks out of age order on the MS by more than ``tol`` dex.
+
+        At fixed EEP a lighter star must be older.  A track is bad if it is
+        out of order with a neighbour by more than ``tol`` (median over the MS
+        rows both have) while its two neighbours are in order with each other.
+        Physical near-ties (convective-core onset, massive stars) are < 0.05 dex.
+        """
+        la = np.log10(self.data["star_age"])
+
+        def order(i, j):            # median log age(i) - log age(j) over common MS rows, i lighter than j
+            r = np.arange(rows[0], min(self.nrow[i], self.nrow[j], rows[1]))
+            return np.nan if len(r) < 10 else float(np.median(la[i, r] - la[j, r]))
+
+        bad = []
+        for k in range(1, len(self.mass) - 1):
+            l, r = order(k - 1, k), order(k, k + 1)
+            if (l < -tol or r < -tol) and order(k - 1, k + 1) > 0:
+                bad.append(k)
+        return bad
+
+    def repaired(self, tol=0.1, rows=(201, 453)):
+        """Copy with bad tracks replaced by interpolation (linear in log mass) between their neighbours."""
+        bad = self.bad_tracks(tol, rows)
+        if not bad:
+            return self
+        data = {k: v.copy() for k, v in self.data.items()}
+        nrow = self.nrow.copy()
+        lm = np.log10(self.mass)
+        for k in bad:
+            w = (lm[k] - lm[k - 1]) / (lm[k + 1] - lm[k - 1])
+            n = min(self.nrow[k - 1], self.nrow[k + 1])
+            for name, v in data.items():
+                f = (lambda x: np.log10(x)) if name in ("star_age", "star_mass") else (lambda x: x)
+                g = (lambda x: 10 ** x) if name in ("star_age", "star_mass") else (lambda x: x)
+                v[k, :] = np.nan
+                v[k, :n] = g((1 - w) * f(self.data[name][k - 1, :n]) + w * f(self.data[name][k + 1, :n]))
+            nrow[k] = n
+        out = TrackSet(self.mass, data, nrow, self.feh, self.Yinit, self.Zinit)
+        out.repaired_masses = [float(self.mass[k]) for k in bad]
+        return out
+
     def surface_feh(self):
         """Surface [Fe/H] from surface Z/X relative to the initial Z/X (diffusion, dredge-up)."""
         zx0 = self.Zinit / (1.0 - self.Yinit - self.Zinit)
@@ -115,6 +157,66 @@ class TrackSet:
             f = self.feh + np.log10(10 ** self.data["log_surf_z"] / np.maximum(h1, 1e-6) / zx0)
         # H-free surfaces (Wolf-Rayet, late phases that popjax masks): keep the initial value
         return np.where(np.isfinite(h1), np.where((h1 > 1e-4) & np.isfinite(f), f, self.feh), np.nan)
+
+
+def _weights_np(x_nodes, x, method):
+    """numpy twin of popjax.isogrid._weights_1d: (indices (4,), weights (4,))."""
+    n = len(x_nodes)
+    i = int(np.clip(np.searchsorted(x_nodes, x, side="right") - 1, 0, n - 2))
+    x0, x1 = x_nodes[i], x_nodes[i + 1]
+    h = x1 - x0
+    t = float(np.clip((x - x0) / h, 0.0, 1.0))
+    im1, ip1, ip2 = max(i - 1, 0), i + 1, min(i + 2, n - 1)
+    idx = np.array([im1, i, ip1, ip2])
+    if method == "linear":
+        return idx, np.array([0.0, 1 - t, t, 0.0])
+    h00, h10 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t
+    h01, h11 = -2 * t**3 + 3 * t**2, t**3 - t**2
+    ci = h10 * h / (x_nodes[ip1] - x_nodes[im1])
+    cj = h11 * h / (x_nodes[ip2] - x_nodes[i])
+    return idx, np.array([-ci, h00 - cj, h01 + ci, cj])
+
+
+def interpolate_tracksets(tracksets, feh, method="cubic"):
+    """A TrackSet at a new [Fe/H], interpolated between MIST track sets.
+
+    At fixed initial mass and EEP row, a star's properties vary smoothly with
+    metallicity, so tracks are interpolated in [Fe/H] there (log age, log L,
+    log Teff, log g, log current mass, surface H and the surface log Z
+    relative to the initial one).  ``method`` is "linear" or "cubic"
+    (Catmull-Rom over the four nearest sets, as in the EEP grid).  The new
+    track at each mass stops at the shortest of the tracks it uses.
+    """
+    tracksets = sorted((t.repaired() for t in tracksets), key=lambda t: t.feh)
+    fehs = np.array([t.feh for t in tracksets])
+    mass = tracksets[0].mass
+    for t in tracksets:
+        if len(t.mass) != len(mass) or not np.allclose(t.mass, mass):
+            raise ValueError("track sets have different mass grids")
+    idx, w = _weights_np(fehs, feh, method)
+    use = [(k, wk) for k, wk in zip(idx, w) if wk != 0.0]
+    nrow = np.min([tracksets[k].nrow for k, _ in use], axis=0)
+    ne = int(nrow.max())
+
+    def comb(f):
+        return sum(wk * f(tracksets[k])[:, :ne] for k, wk in use)
+
+    data = {
+        "star_age": 10 ** comb(lambda t: np.log10(t.data["star_age"])),
+        "star_mass": 10 ** comb(lambda t: np.log10(t.data["star_mass"])),
+        "log_L": comb(lambda t: t.data["log_L"]),
+        "log_Teff": comb(lambda t: t.data["log_Teff"]),
+        "log_g": comb(lambda t: t.data["log_g"]),
+        "surface_h1": comb(lambda t: t.data["surface_h1"]),
+    }
+    dlz = comb(lambda t: t.data["log_surf_z"] - np.log10(t.Zinit))
+    lzi = sum(wk * np.log10(tracksets[k].Zinit) for k, wk in use)
+    Yi = sum(wk * tracksets[k].Yinit for k, wk in use)
+    data["log_surf_z"] = dlz + lzi
+    rows = np.arange(ne)[None, :]
+    for v in data.values():
+        v[rows >= nrow[:, None]] = np.nan
+    return TrackSet(mass, data, nrow, feh, Yi, 10 ** lzi)
 
 
 def make_isochrones(ts: TrackSet, logages, nbisect=50, method="linear", track_idx=None):
@@ -218,7 +320,7 @@ def iso_columns(iso, i):
     return c
 
 
-def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="linear"):
+def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="linear", repair=True):
     """Popjax EEP grid from MIST track sets (one per [Fe/H]) at arbitrary ages.
 
     The stored quantities are QUANTITIES plus ``dFeH`` (surface minus
@@ -227,6 +329,8 @@ def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="
     plus ``ok`` (na, nm) flags for nodes that could be resampled.
     """
     tracksets = sorted(tracksets, key=lambda t: t.feh)
+    if repair:
+        tracksets = [t.repaired() for t in tracksets]
     la = np.asarray(logages, float)
     mh = np.array([t.feh for t in tracksets])
     ne = sum(n for _, n in segments) + 1
@@ -248,5 +352,6 @@ def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="
             values[i, j, :, :len(QUANTITIES)] = v
             values[i, j, :, -1] = mv[:, 0]
             ok[i, j] = True
-    return dict(logage=la, mh=mh, values=values, ok=ok, notes=notes, quantities=quantities,
+    repaired = {float(t.feh): getattr(t, "repaired_masses", []) for t in tracksets}
+    return dict(logage=la, mh=mh, values=values, ok=ok, notes=notes, quantities=quantities, repaired=repaired,
                 segments=[n for _, n in segments])

@@ -199,9 +199,10 @@ def cmd_build(a):
     ok = np.concatenate([p[0]["ok"] for p in parts], 1)
     mh = np.concatenate([p[0]["mh"] for p in parts])
     notes = sum((p[0]["notes"] for p in parts), [])
+    repaired = {k: v for p in parts for k, v in p[0]["repaired"].items() if v}
     atomic_savez(a.out, logage=la, mh=mh, values=values, ok=ok, quantities=np.array(d0["quantities"]),
                  segments=np.array(d0["segments"]))
-    info = dict(shape=list(values.shape), nok=int(ok.sum()), nfail=int((~ok).sum()), notes=notes[:200],
+    info = dict(shape=list(values.shape), repaired_tracks=repaired, nok=int(ok.sum()), nfail=int((~ok).sum()), notes=notes[:200],
                 per_feh_seconds=[float(p[1]) for p in parts], wall_seconds=time.time() - t0,
                 values_bytes_f32=int(values.size * 4))
     atomic_json(a.out.replace(".npz", ".json"), info)
@@ -292,6 +293,97 @@ def cmd_holdout(a):
     atomic_json(a.out, results)
 
 
+# ------------------------------------------------------------------ fehinterp
+def _feh_case(args):
+    """Build truth, track-interpolated and (for reference) nothing else for one held-out [Fe/H]."""
+    fe, train_fehs, cachedir, logages = args
+    from popjax.tracks import TrackSet, build_eep_grid_tracks, interpolate_tracksets
+    tss = {round(t.feh, 2): t for t in load_tracksets(cachedir)}
+    out = {"truth": build_eep_grid_tracks([tss[fe]], logages)}   # (bad tracks repaired)
+    train = [tss[f] for f in train_fehs]
+    for meth in ("linear", "cubic"):
+        out[f"tracks_{meth}"] = build_eep_grid_tracks([interpolate_tracksets(train, fe, meth)], logages)
+    return fe, out
+
+
+def cmd_fehinterp(a):
+    """Held-out [Fe/H]: interpolate tracks in [Fe/H] vs interpolate isochrones in [Fe/H]."""
+    from multiprocessing import Pool
+    import jax
+    import jax.numpy as jnp
+    from popjax.bc import BCTable
+    from popjax.isogrid import EEPGrid
+
+    if os.path.exists(a.out):
+        print("exists", a.out)
+        return
+    with np.load(a.grid) as f:
+        d = {k: f[k] for k in f.files}
+    ia = np.arange(0, len(d["logage"]), a.stride)
+    la = d["logage"][ia]
+    mh_all = np.round(d["mh"], 2)
+    train = [f for f in mh_all if f in a.train]
+    test = [f for f in mh_all if f not in train and min(train) < f < max(train)]
+    print("train", train, "test", test, flush=True)
+    full = EEPGrid(la, mh_all, d["values"][ia], quantities=[str(q) for q in d["quantities"]],
+                   segments=[int(s) for s in d["segments"]])
+    jt = [int(np.where(mh_all == f)[0][0]) for f in train]
+    sub = full.subset(None, jt)
+    with Pool(min(a.nproc, len(test))) as p:
+        built = dict(p.map(_feh_case, [(f, train, a.cachedir, la) for f in test]))
+    bct = BCTable.load(a.bc)
+    groups = phase_groups(tuple(int(s) for s in d["segments"]))
+    iq = {str(q): k for k, q in enumerate(d["quantities"])}
+
+    @jax.jit
+    def phot(vals, mhv):
+        m = bct.mags(vals[..., iq["logTe"]], vals[..., iq["logL"]], vals[..., iq["logg"]],
+                     mhv[:, None] + vals[..., iq["dFeH"]])
+        return m[..., 0] - m[..., 2], m[..., 2]
+
+    res = dict(train=[float(x) for x in train], test=[float(x) for x in test], age_step=float(la[1] - la[0]),
+               methods={})
+    preds = {"isochrones_linear": {}, "isochrones_cubic": {}, "tracks_linear": {}, "tracks_cubic": {}}
+    truth, okall = {}, {}
+    for fe in test:
+        tv = built[fe]["truth"]
+        truth[fe] = tv["values"][:, 0]
+        ok = tv["ok"][:, 0].copy()
+        for meth in ("linear", "cubic"):
+            g = built[fe][f"tracks_{meth}"]
+            preds[f"tracks_{meth}"][fe] = g["values"][:, 0]
+            ok &= g["ok"][:, 0]
+            f = jax.jit(jax.vmap(lambda x, y, m=meth: sub(x, y, m)))
+            preds[f"isochrones_{meth}"][fe] = np.asarray(f(jnp.asarray(la, jnp.float32),
+                                                           jnp.full(len(la), fe, jnp.float32)))
+        okall[fe] = ok
+        res.setdefault("failed", {})[str(fe)] = int((~ok).sum())
+    for name, pr in preds.items():
+        T = np.concatenate([truth[f][okall[f]] for f in test])
+        P = np.concatenate([pr[f][okall[f]] for f in test])
+        M = np.concatenate([np.full(okall[f].sum(), f) for f in test])
+        A = np.concatenate([la[okall[f]] for f in test])
+        tgi, ti = (np.asarray(x) for x in phot(jnp.asarray(T, jnp.float32), jnp.asarray(M, jnp.float32)))
+        pgi, pi = (np.asarray(x) for x in phot(jnp.asarray(P, jnp.float32), jnp.asarray(M, jnp.float32)))
+        perp = np.stack([perp_dist(np.column_stack([pgi[k], pi[k]]), np.column_stack([tgi[k], ti[k]]))
+                         for k in range(len(T))])
+        cnt = {}
+        for g, idx in groups.items():
+            if g == "tip":
+                continue
+            rel = np.abs((10 ** P[:, idx, 5]).sum(1) / (10 ** T[:, idx, 5]).sum(1) - 1)
+            cnt[g] = {b: dict(median=float(np.median(rel[(A >= lo) & (A < hi)])),
+                              p90=float(np.percentile(rel[(A >= lo) & (A < hi)], 90)))
+                      for b, (lo, hi) in AGE_BINS_FINE.items() if ((A >= lo) & (A < hi)).any()}
+        res["methods"][name] = dict(color=node_summary(pgi - tgi, groups, A), perp=node_summary(perp, groups, A),
+                                    mag=node_summary(pi - ti, groups, A), count_rel=cnt,
+                                    perp_by_feh={str(f): node_summary(perp[M == f], groups, A[M == f]) for f in test})
+        for bname, bv in res["methods"][name]["perp"].items():
+            print(name, bname, "perp median/p90 mmag:",
+                  {g: f"{1000*v['median']:.1f}/{1000*v['p90']:.0f}" for g, v in bv.items()}, flush=True)
+    atomic_json(a.out, res)
+
+
 def cmd_export(a):
     """Write the production EEPGrid (float32 npz) at every ``stride``-th age of the dense grid."""
     from popjax.isogrid import EEPGrid
@@ -325,9 +417,13 @@ def main():
     p.add_argument("--out", required=True); p.add_argument("--strides", type=int, nargs="+", default=[2, 4, 5, 10])
     p = sp.add_parser("export"); p.add_argument("--grid", required=True); p.add_argument("--out", required=True)
     p.add_argument("--stride", type=int, default=2)
+    p = sp.add_parser("fehinterp"); p.add_argument("--grid", required=True); p.add_argument("--bc", required=True)
+    p.add_argument("--cachedir", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--train", type=float, nargs="+", required=True)
+    p.add_argument("--stride", type=int, default=2); p.add_argument("--nproc", type=int, default=15)
     a = ap.parse_args()
     {"cache": cmd_cache, "bc": cmd_bc, "compare": cmd_compare, "build": cmd_build, "holdout": cmd_holdout,
-     "export": cmd_export}[a.cmd](a)
+     "export": cmd_export, "fehinterp": cmd_fehinterp}[a.cmd](a)
 
 
 if __name__ == "__main__":

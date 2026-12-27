@@ -5,3 +5,4 @@ work_mist/
 *.npz
 .pytest_cache/
 work_tracks/
+work_deposit/

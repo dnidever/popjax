@@ -408,6 +408,59 @@ median / p90 relative error:
   lifetimes (N ∝ IMF × Δt / (dt/dM), with dt/dM taken smooth across tracks)
   rather than from isochrone ΔMini.
 
+### [Fe/H]: interpolating tracks vs. interpolating isochrones (2026-12-27)
+
+Building isochrones from the tracks fixed the age axis, and [Fe/H] is now the
+limiting axis. The obvious next idea was to interpolate the *tracks* in [Fe/H]
+(at fixed initial mass and EEP row) and build isochrones from those, rather
+than interpolating finished isochrones at fixed popjax EEP
+(`popjax.tracks.interpolate_tracksets`; benchmark `tracks_validate.py fehinterp`).
+
+* **Test.** Train on [Fe/H] = −4, −3, −2, −1.5, −1, −0.5, 0, +0.5 and predict
+  the held-out −3.5, −2.5, −1.75, −1.25, −0.75, −0.25 and +0.25. The training
+  spacing is 0.5 dex (1.0 dex below −2), twice the real MIST spacing. Ages
+  run 7.0–10.2 at 0.02 dex. Results: `docs/results/mist_tracks_fehinterp.json`.
+* **A broken MIST track turned up.** The 0.35 M☉ track at [Fe/H] = +0.25
+  evolves faster than the 0.36 M☉ one (by 0.375 dex in age at fixed EEP) and
+  stops at EEP 353. That folds the low-mass end of every +0.25 isochrone back
+  on itself, and the published MIST +0.25 isochrones very likely have it too.
+  `TrackSet.bad_tracks` flags tracks out of age order by > 0.1 dex on the MS.
+  Physical near-ties are < 0.05 dex, and this is the only one in the 15 v1.2
+  sets. `TrackSet.repaired` replaces it by interpolating between its mass
+  neighbours, and grid builds do this by default. The production grid was
+  rebuilt with the repair.
+* **Result: neither method wins overall.** Per-isochrone worst perpendicular
+  error, median over ages (mmag):
+
+  | held-out [Fe/H], log age 9.35–10.2 | method | TO | SGB | lower RGB | upper RGB | tip |
+  |---|---|---|---|---|---|---|
+  | −1.75 | isochrones | 2 | 5 | 4 (p90 109) | 6 | 7 |
+  | −1.75 | tracks | 2 | 4 | 4 (p90 8) | 7 | 7 |
+  | −1.25 | isochrones | 2 | 9 | 3 | 7 | 7 |
+  | −1.25 | tracks | 2 | 10 | 3 | 7 | 8 |
+  | −0.25 | isochrones | 12 | 8 | 4 | 3 | 4 |
+  | −0.25 | tracks | 5 | 11 | 5 | 6 | 7 |
+
+  * **Old populations.** Both give 2–12 mmag medians at the turnoff, SGB and
+    RGB. That is at 0.5 dex training spacing, so the real 0.25 dex spacing
+    should do better.
+  * **Where tracks win.** The lower RGB in a few places (above: p90 109 → 8),
+    and at log age 8.9–9.35 the RGB at −1.75 and −1.25.
+  * **Where tracks lose.** The young SGB (log age 8–9.35): 59–94 mmag vs
+    13–26 mmag for isochrones. At fixed mass, the Hertzsprung-gap phase of
+    intermediate-mass stars shifts in EEP timing with metallicity.
+  * **Coolest dwarfs.** Both methods miss the faintest dwarfs (0.1–0.2 M☉,
+    M_i ≈ 11–14), e.g. by 90 K in Teff at +0.25. That is a real non-linearity
+    in [Fe/H], too faint to matter in most observed CMDs.
+  * **Star counts.** Phase-summed counts for old ages: ≤ 1.5% median, ≤ 6%
+    p90, for both methods.
+* **Conclusion.** Interpolating the tracks in [Fe/H] does not fix the
+  metallicity axis. Keep isochrone interpolation (simpler, and the same
+  accuracy). For an SFH fit, put the metallicity bins on MIST's own [Fe/H]
+  values, where no interpolation is needed. If continuous [Fe/H] at better
+  than ~10 mmag is needed (cluster fits), the remaining option is more MESA
+  track sets.
+
 ### Compute
 
 About 22 core-hours on `unsafe`: five 16-core jobs (one crashed in 4 min, one
@@ -459,9 +512,10 @@ above.
 2. **Densify where needed — age done (section 4).** Isochrones are now built
    from the MIST EEP tracks at 0.02 dex in log age. That fixes the RGB
    transition: ≤ 2 mmag median at every phase. **[Fe/H] is now the limiting
-   axis:** the tracks exist only at the 15 MIST values. Options: interpolate
-   tracks between [Fe/H] sets at fixed EEP and mass (Dotter's track
-   interpolation), or compute denser MIST track sets with MESA. Separately,
+   axis:** the tracks exist only at the 15 MIST values. Interpolating the
+   tracks in [Fe/H] was tested and is no better than interpolating the
+   isochrones. Put SFH metallicity bins on the MIST values. Denser MESA track
+   sets are the only real fix if continuous [Fe/H] is needed. Separately,
    post-MS star counts below log age 8.9 inherit 3–8% steps from the track
    mass spacing; take the weights from track lifetimes in the deposition
    engine.

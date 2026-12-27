@@ -1,0 +1,26 @@
+{
+ "ncomp": 63,
+ "sub_ages": 5,
+ "npoints": 6666660,
+ "fine_grid": [
+  1501,
+  1251
+ ],
+ "hess_shape": [
+  50,
+  105
+ ],
+ "build_seconds": 7.2742743492126465,
+ "hess": {
+  "first_call_s": 0.2418689727783203,
+  "median_s": 0.2311093807220459
+ },
+ "value_and_grad": {
+  "first_call_s": 1.2181177139282227,
+  "median_s": 0.31812334060668945
+ },
+ "basis": {
+  "first_call_s": 1.8482775688171387,
+  "median_s": 1.5042901039123535
+ }
+}

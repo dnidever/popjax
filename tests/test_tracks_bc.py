@@ -78,3 +78,31 @@ def test_isochrone_low_end_is_lowest_track():
         c = iso_columns(iso, i)
         np.testing.assert_allclose(c["initial_mass"][0], ts.mass[0], rtol=1e-6)
         assert np.all(np.diff(c["initial_mass"]) > 0)
+
+
+def test_interpolate_tracksets_linear_in_feh():
+    from popjax.tracks import interpolate_tracksets
+    ts0, _ = _toy_tracks()
+    sets = []
+    for fe in (-1.0, -0.5, 0.0, 0.5):
+        data = {k: v.copy() for k, v in ts0.data.items()}
+        data["log_Teff"] = data["log_Teff"] + 0.1 * fe
+        sets.append(TrackSet(ts0.mass, data, ts0.nrow, fe, 0.25, 0.014 * 10 ** fe))
+    for meth in ("linear", "cubic"):
+        t = interpolate_tracksets(sets, -0.2, meth)
+        np.testing.assert_allclose(t.data["log_Teff"][:, :30], ts0.data["log_Teff"][:, :30] - 0.02, atol=1e-10)
+        np.testing.assert_allclose(t.Zinit, 0.014 * 10 ** -0.2, rtol=1e-10)
+        assert t.feh == -0.2
+
+
+def test_bad_track_is_repaired():
+    ts, _ = _toy_tracks()
+    data = {k: v.copy() for k, v in ts.data.items()}
+    data["star_age"][10] /= 3.0                     # a track that evolves too fast for its mass
+    bad = TrackSet(ts.mass, data, ts.nrow, 0.0, 0.27, 0.0143)
+    rows = (0, 30)                                  # the toy tracks have 50 EEPs
+    assert bad.bad_tracks(rows=rows) == [10]
+    fixed = bad.repaired(rows=rows)
+    assert fixed.repaired_masses == [float(ts.mass[10])]
+    np.testing.assert_allclose(fixed.data["star_age"][10, :30], ts.data["star_age"][10, :30], rtol=1e-6)
+    assert ts.bad_tracks(rows=rows) == []
