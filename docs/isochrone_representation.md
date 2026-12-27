@@ -454,6 +454,33 @@ than interpolating finished isochrones at fixed popjax EEP
     in [Fe/H], too faint to matter in most observed CMDs.
   * **Star counts.** Phase-summed counts for old ages: ≤ 1.5% median, ≤ 6%
     p90, for both methods.
+#### Native-spacing accuracy, estimated from the grid's curvature
+
+The held-out test above uses 2× the real spacing. To estimate the error at
+the native MIST spacing without holding anything out,
+`benchmarks/feh_curvature.py` measures, at the midpoint of each native
+[Fe/H] interval, the difference between cubic and linear interpolation
+(|C − L|, the leading-order curvature term). It calibrates that against the
+true error on the 2× subset, where the held-out MIST nodes are the truth.
+Results: `docs/results/mist_feh_curvature.json`.
+
+* **Calibration.** Where isochrones change smoothly with [Fe/H] (old ages,
+  the MS at all ages), the true cubic error is 0.5–1.9× |C − L|, so the
+  estimate is good. Where the morphology of the young/intermediate SGB and
+  RGB changes with [Fe/H] (log age 8–9.35, [Fe/H] −2 to −1.25), the true
+  error can be up to ~10× the estimate. There the native-spacing numbers
+  below are lower limits.
+* **Predicted cubic error at native spacing** (worst point per phase, median
+  over ages):
+  * **Old (log age ≥ 9.35):** TO 0–3, SGB 1–5, RGB 1–3 mmag at all [Fe/H].
+    For comparison, neighbouring nodes differ by 50–900 mmag.
+  * **Faint lower MS (0.1–0.15 M☉, M_i ≳ 11):** 2–30 mmag, worst at
+    [Fe/H] ≥ 0. This is mostly a shift along the sequence at its faint end.
+  * **Log age 8–9.35, [Fe/H] −2 to −1.25:** SGB/lower RGB 20–190 mmag, and
+    likely more. Same ages at −4 to −2 (0.5 dex spacing): RGB 25–56 mmag.
+  * **Elsewhere:** ≲ 10 mmag.
+* MIST v2.5 has the same 15 [Fe/H] values, so it doesn't help.
+
 * **Conclusion.** Interpolating the tracks in [Fe/H] does not fix the
   metallicity axis. Keep isochrone interpolation (simpler, and the same
   accuracy). For an SFH fit, put the metallicity bins on MIST's own [Fe/H]
