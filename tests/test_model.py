@@ -77,3 +77,16 @@ def test_template_amplitudes_append_to_mass():
     np.testing.assert_allclose(b[2], T, rtol=1e-6)
     g = jax.grad(lambda m: jnp.sum(model.hess(_params(m))))(jnp.array([1e4, 3e4, 2.5]))
     np.testing.assert_allclose(float(g[2]), T.sum(), rtol=1e-4)
+
+
+def test_zero_point_shift():
+    """A zero point on band 0 only equals shifting the input mags of that band."""
+    model, _ = _model()
+    p = _params([1e4, 3e4])
+    p0 = dict(p, zp=jnp.zeros(2))
+    np.testing.assert_allclose(np.asarray(model.hess(p0)), np.asarray(model.hess(p)), rtol=1e-6)
+    p1 = dict(p, zp=jnp.array([0.05, 0.0]))
+    h1 = np.asarray(model.hess(p1))
+    assert np.abs(h1 - np.asarray(model.hess(p))).max() > 0
+    g = jax.grad(lambda z: model.hess(dict(p, zp=z)).sum())(jnp.array([0.05, 0.0]))
+    assert np.all(np.isfinite(np.asarray(g)))

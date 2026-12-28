@@ -13,6 +13,9 @@ model evaluation only applies the fit parameters:
 * ``av``    V-band extinction (linearised per point, see popjax.population)
 * ``alpha`` IMF slopes (len = number of IMF segments)
 * ``fb``    binary fraction
+* ``zp``    optional (nbands,) photometric zero-point offsets added to every
+  model magnitude (absorbs colour systematics of the isochrones/BCs; an
+  additive shift is exact for binaries too); absent = 0
 
 ``hess(params)`` is jit/grad-able; ``basis(params)`` returns one Hess
 diagram per component for linear (fixed-nonlinear-parameter) SFH solves.
@@ -128,6 +131,10 @@ class CMDModel:
         """Positions (A, B) and per-Msun weights of all points, shapes (ncomp, ns, P[, nq])."""
         p = self.points
         ms, mb = p.mags(params["dmod"], params["av"])
+        zp = params.get("zp")
+        if zp is not None:
+            zp = jnp.asarray(zp, ms.dtype)
+            ms, mb = ms + zp, mb + zp
         ws, wb = p.weights(self.imf(params["alpha"]), params["fb"])
         tw = self.tw[..., None]
         return ms, mb, ws * tw, wb * tw[..., None]
