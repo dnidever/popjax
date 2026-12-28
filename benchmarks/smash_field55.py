@@ -220,9 +220,11 @@ def cmd_compare(a):
                mean_feh_popjax=q(feh_age).tolist(),
                total_mass_popjax=q(mass_age.sum(1)).tolist(), sfr_density_popjax=pj_sfr.tolist(),
                t50_popjax=None, t50_thestorm=None)
-    def tq(cumfrac, f):                    # age (Gyr) by which fraction f of the mass had formed (from the old end)
-        c = 1 - np.asarray(cumfrac)        # fraction formed before each edge (old -> young)
-        return float(np.interp(f, c[::-1], gyr[:-1][::-1]))
+    def tq(cumfrac, f):
+        """Lookback age (Gyr) by which a fraction f of the mass had formed.
+        cumfrac[k] = fraction of the mass older than the lower edge gyr[k]."""
+        c = np.asarray(cumfrac)
+        return float(np.interp(1 - f, c[::-1], gyr[:-1][::-1]))
     out["t50_popjax"] = [tq(c, 0.5) for c in cum_pj]
     out["t50_thestorm"] = tq(cum_ts, 0.5)
     out["t90_popjax"] = [tq(c, 0.9) for c in cum_pj]

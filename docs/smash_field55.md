@@ -1,0 +1,93 @@
+# SMASH Field 55: popjax vs thestorm (first real-data fit, 2026-12-28)
+
+Script `benchmarks/smash_field55.py` (`fit`, `compare`), run on Tempest with
+`benchmarks/tempest/smash.sbatch` (32 cores, `unsafe`). Data and thestorm's
+reference solution (`thestorm_sol_vs_time.out`, BaSTI-IAC mother file) are in
+`/home/group/davidnidever/popjax/data/smash`; outputs in `work_smash/<run>`.
+
+## Setup
+
+* 690,669 stars (g, i). 503,730 of them fall in the Hess diagram: g−i
+  −0.6 to 2.6 in 0.05 steps, i 15.5 to 23.5 in 0.1 steps.
+* **Errors:** a cubic in log σ against magnitude fitted to the catalogue
+  errors, plus a 0.01 mag floor.
+* **Completeness:** a logistic in each band, 50% where the catalogue error
+  is 0.2 mag (g50 = 25.17, i50 = 24.27).
+  * thestorm's own LF-peak method gives a similar g50 (25.13) but puts i50
+    1.2 mag too bright (23.05), because the i LF peak is intrinsic.
+    `--comp-method lf` keeps thestorm's method as an option.
+* **SFH boxes:** the same 26 age bins as thestorm × 8 MIST [Fe/H]
+  (−2 to 0) = 208 boxes. The model uses MIST v1.2 with the HB grid, binaries
+  (fraction 0.5, q ≥ 0.1) and a Kroupa IMF.
+* **Foreground:** thestorm's field CMD (76k stars) is added as a template
+  with a free amplitude.
+* **Free parameters:** distance modulus (prior 18.5 ± 0.3), A_V
+  (0.26 ± 0.3, from SFD), and the 209 amplitudes. The default mass prior was
+  used unless noted.
+
+## Results
+
+| run | prior | dmod | A_V | PLR(MAP) / 4211 bins | R̂ max | ESS min | steps/draw | wall time |
+|---|---|---|---|---|---|---|---|---|
+| base | default | 18.278 ± 0.001 | 0.260 ± 0.001 | 70,234 | 1.15 | 31 | 66 | 22 min |
+| rw1free (NUTS session) | random walk, fitted strength | same | same | 70,372 | 1.007 | 580 | 34 | — |
+| freeimf | default + free IMF and binary fraction | 18.364 | 0.266 | 71,363 | 2.9 | 3 | 1017 | 60 min |
+
+**Comparison with thestorm (base run):**
+
+* **Cumulative SFH:** agrees to within ~0.05 everywhere.
+  * t50 is 6.30 (6.19–6.42) Gyr vs 5.63 Gyr for thestorm.
+  * t90 is 12.31 Gyr vs 12.87 Gyr.
+* **Per age bin:** both have the bursts near 1, 2–3 and ~5 Gyr. Popjax
+  puts more mass at 7–10 Gyr and less at 12–14 Gyr.
+* **Mean [Fe/H]:** follows the same age–metallicity trend as thestorm's
+  log(Z/0.0152), but 0.3–0.5 dex lower at all ages.
+  * Part of this is just definitions: thestorm's Z is total metals in
+    BaSTI's α-enhanced mixture, while popjax uses solar-scaled MIST [Fe/H].
+  * The rest is the colour offset described below.
+
+![SFH vs thestorm](figures/smash/sfh_vs_thestorm_base.png)
+
+## The fit is not good yet
+
+PLR/bin ≈ 17 (the mocks give ~1). The residuals have three clear structures:
+
+![data, model, residuals](figures/smash/hess_data_model_base.png)
+
+1. **The faint main sequence (i > 22).** Big positive/negative lobes either
+   side of the MS. The completeness or error model at the faint end is wrong
+   (crowding? the error-based i50?). A fit cut at i < 22.5 is running to
+   measure how much this matters (`work_smash/bright225`).
+2. **The RGB and red clump colour.** The data RGB is bluer than the model
+   RGB (a red/blue dipole along the RGB). The fit offsets it with low [Fe/H]
+   and a short distance (18.28 instead of ~18.5 for the LMC). This is the
+   familiar MIST RGB colour / DECam bolometric correction systematic. It
+   probably needs a colour shift (a free zero point in g−i), or tests
+   against a cluster with a known metallicity.
+3. **The foreground template** overpredicts the red (g−i ≈ 2.3,
+   i ≈ 21–22) part. thestorm's field CMD isn't a pure match to the Milky
+   Way foreground in this field. Two possible fixes: split it into bright
+   and red parts with separate amplitudes, or use a Galactic model.
+
+At this level of model mismatch the error bars mean little: they are
+statistical only, ±0.001 in dmod, and the SFH bins are 2–10%.
+
+**Free IMF:** not usable. α₁ runs to 4.4 and the binary fraction to 0.88 to
+soak up the mismatch. The sampler did not converge (R̂ 2.9), and the
+surrogate failed the full-model check (ess_frac 0.01). Don't fit the IMF
+before fixing points 1–2.
+
+**Fitter:** the fast fitter's MAP loop did not converge on this data in any
+run (`ok = False`), but the draws of the default and random-walk runs pass
+the full-model check (ess_frac 0.86–0.87). The random-walk prior samples
+~40× more efficiently. See `docs/fitting.md`.
+
+## Next steps
+
+* Find the faint-MS problem (bright-cut fit; artificial-star completeness if
+  SMASH has it for this field).
+* Add an optional free colour zero point (and/or per-band offsets) to the
+  model.
+* A foreground model split into parts, or a TRILEGAL/Besançon template.
+* Then refit, with the random-walk prior, and repeat the comparison with
+  thestorm.

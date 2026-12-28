@@ -42,7 +42,8 @@ def components_grid(logage_edges, fehs):
 
 class CMDModel:
     def __init__(self, eepgrid, bct, response, components, nsub=4, nq=10, qmin=0.1, av_ref=0.5,
-                 imf_breaks=(0.08, 0.5, 300.0), imf_mnorm=(0.08, 100.0), sub_logage=None, templates=None):
+                 imf_breaks=(0.08, 0.5, 300.0), imf_mnorm=(0.08, 100.0), sub_logage=None, templates=None,
+                 build_chunk=256):
         self.response = response
         self.templates = None if templates is None else jnp.asarray(np.asarray(templates), jnp.float32)
         if self.templates is not None and self.templates.ndim == 2:
@@ -72,11 +73,24 @@ class CMDModel:
         self.sub_logage = la_pad
         self.tw = jnp.asarray(tw_pad, jnp.float32)                      # (ncomp, ns)
         # isochrones at (sub-age, feh), then points: vmap over the flattened batch
-        X = jnp.asarray(la_pad.ravel(), jnp.float32)
-        Y = jnp.asarray(np.repeat(feh, ns), jnp.float32)
-        vals = jax.vmap(lambda x, y: eepgrid(x, y))(X, Y)
-        build = jax.vmap(lambda v, m: SSPPoints.build(v, iq, m, bct, bands, nsub, nq, qmin, av_ref))
-        pts = build(vals, Y)
+        X = np.asarray(la_pad.ravel(), np.float32)
+        Y = np.asarray(np.repeat(feh, ns), np.float32)
+        # build in chunks of isochrones (the BC interpolation of all points at
+        # once can need >100 GB for a few thousand isochrones); fixed chunk
+        # size so it compiles once
+        build = jax.jit(jax.vmap(lambda x, y: SSPPoints.build(eepgrid(x, y), iq, y, bct, bands, nsub, nq, qmin, av_ref)))
+        n = len(X)
+        cs = int(min(n, build_chunk))
+        parts = []
+        for i0 in range(0, n, cs):
+            xs, ys = X[i0:i0 + cs], Y[i0:i0 + cs]
+            m = len(xs)
+            if m < cs:
+                xs = np.concatenate([xs, np.full(cs - m, xs[-1], np.float32)])
+                ys = np.concatenate([ys, np.full(cs - m, ys[-1], np.float32)])
+            part = build(jnp.asarray(xs), jnp.asarray(ys))
+            parts.append(jax.tree_util.tree_map(lambda a, m=m: a[:m] if a.ndim >= 1 and a.shape[0] == cs else a, part))
+        pts = jax.tree_util.tree_map(lambda *a: jnp.concatenate(a, 0) if a[0].ndim >= 1 and a[0].shape[0] <= cs else a[0], *parts)
         nc = len(self.components)
         self.points = jax.tree_util.tree_map(lambda a: a.reshape((nc, ns) + a.shape[1:]) if a.ndim >= 2 else a, pts)
         # q, dq are shared (not batched) — undo the vmap batching on them
