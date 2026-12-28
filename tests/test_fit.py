@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from popjax.fit import Posterior, map_fit, nuts, em_masses, _rhat, _ess
+from popjax.fit import Posterior, map_fit, nuts, em_masses, _rhat, _ess, BasisExpansion, fast_fit, check_surrogate
 
 
 class ToyModel:
@@ -115,3 +115,69 @@ def test_rhat_ess_on_iid_draws():
     assert np.all(np.abs(_rhat(x) - 1) < 0.02)
     e = _ess(x)
     assert np.all((e > 2500) & (e < 6000))
+
+
+def test_basis_expansion_is_second_order():
+    m = ToyModel()
+    p0 = dict(START, dmod=18.6, av=0.2, fb=0.4)
+    sur = BasisExpansion(m, p0)
+    lin = BasisExpansion(m, p0, second_order=())
+    np.testing.assert_allclose(np.asarray(sur.basis(p0)), np.asarray(m.basis(p0)), rtol=1e-5,
+                               atol=1e-6 * float(np.abs(m.basis(p0)).max()))      # trimmed bins are 0
+    errs = []
+    for d in (0.04, 0.02):
+        p = dict(p0, dmod=p0["dmod"] + d, av=p0["av"] - d, alpha=jnp.array([1.3, 2.3 + d]), fb=p0["fb"] + d)
+        ex = np.asarray(m.basis(p))
+        e2 = np.abs(np.asarray(sur.basis(p)) - ex).max()
+        e1 = np.abs(np.asarray(lin.basis(p)) - ex).max()
+        assert e2 < 0.1 * e1
+        errs.append(e2)
+    assert errs[1] < errs[0] / 4            # third-order residual: x8 smaller for half the step
+    jac = BasisExpansion(m, p0, method="jac")
+    p = dict(p0, dmod=p0["dmod"] + 0.02, av=p0["av"] - 0.02)
+    np.testing.assert_allclose(np.asarray(jac.basis(p)), np.asarray(sur.basis(p)), atol=3e-3 * float(np.abs(m.basis(p)).max()))
+    hm = dict(p0, mass=TRUE["mass"])
+    np.testing.assert_allclose(np.asarray(sur.hess(hm)), np.asarray(m.hess(hm)), rtol=1e-4, atol=1e-6)
+
+
+def test_vmap_chains_run():
+    m, d = _data()
+    post = Posterior(m, d, START, bkg=0.05)
+    th, _ = map_fit(post)
+    res = nuts(post, th, nchains=3, nwarmup=200, ndraws=200, chain_method="vmap", verbose=False)
+    assert res.theta.shape == (3, 200, post.ndim)
+    assert np.max(res.diagnostics["rhat"]) < 1.1
+    assert len(res.diagnostics["step_size"]) == 3
+
+
+def test_fast_fit_recovers_truth():
+    m, d = _data()
+    post = Posterior(m, d, START, bkg=0.05)
+    res, info = fast_fit(post, nchains=4, nwarmup=300, ndraws=400, ncheck=50, verbose=False)
+    chk = res.diagnostics["surrogate"]
+    assert chk["ess_frac"] > 0.7
+    assert info["rounds"][-1]["dz_max"] < 0.2
+    flat = res.theta.reshape(-1, post.ndim)
+    tt = post.to_theta(TRUE)
+    z = (flat.mean(0) - tt) / flat.std(0)
+    assert np.all(np.abs(z) < 4), z
+    assert np.max(res.diagnostics["rhat"]) < 1.1
+
+
+def test_softplus_mass_param_is_a_reparametrization():
+    m, d = _data()
+    plog = Posterior(m, d, START, bkg=0.05)
+    psp = Posterior(m, d, START, bkg=0.05, mass_param="softplus")
+    assert psp.names[0] == "spmass[0]"
+    th_l, th_s = jnp.asarray(plog.to_theta(TRUE)), jnp.asarray(psp.to_theta(TRUE))
+    p, logj = psp.unpack(th_s)
+    np.testing.assert_allclose(np.asarray(p["mass"]), np.asarray(TRUE["mass"]), rtol=1e-4)
+    # density in v = density in ln m + log|d ln m / d v|
+    J = jax.jacfwd(lambda t: psp.unpack(t)[0]["lnmass"])(th_s)[:, :3]
+    ref = float(plog.logdensity(th_l)) + np.linalg.slogdet(np.asarray(J))[1]
+    assert float(psp.logdensity(th_s)) == pytest.approx(ref, abs=2e-3)
+    res, info = fast_fit(psp, nchains=4, nwarmup=300, ndraws=400, ncheck=50, verbose=False)
+    flat = res.theta.reshape(-1, psp.ndim)
+    z = (flat.mean(0) - np.asarray(th_s)) / flat.std(0)
+    assert np.all(np.abs(z) < 4), z
+    assert res.diagnostics["surrogate"]["ess_frac"] > 0.5

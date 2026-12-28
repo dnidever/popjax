@@ -75,22 +75,49 @@ def cmd_run(a):
         truth.update(dmod=a.dmod + rng.uniform(-0.1, 0.1), av=a.av * rng.uniform(0.5, 1.5),
                      alpha=jnp.array([1.3 + 0.3 * rng.normal(), 2.3 + rng.uniform(-0.3, 0.3)]),
                      fb=rng.uniform(0.2, 0.5))
-    hmod = np.asarray(jax.jit(model.hess)(truth))
-    data = rng.poisson(hmod + a.bkg)
     start = dict(dmod=float(truth["dmod"]) + 0.05, av=max(float(truth["av"]) - 0.05, 0.02),
                  alpha=jnp.array([1.3, 2.3]), fb=0.3)
-    post = Posterior(model, data, start, bkg=a.bkg, fit=tuple(a.fit), mass_prior=a.mass_prior)
-    th_map, minfo = map_fit(post, verbose=True)
+    if a.sfh == "prior":
+        # SFH drawn from the fit's own mass prior: ln f_k ~ N(ln f0_k, sigma), f0 = equal share of
+        # the counts (computed exactly as Posterior does, at the start parameters), total fixed
+        B = jax.jit(model.basis)(dict(start, mass=jnp.ones(1)))
+        lnf0 = -np.log(np.maximum(np.asarray(B).reshape(B.shape[0], -1).sum(1), 1e-30))
+        lnf0 -= np.log(np.exp(lnf0 - lnf0.max()).sum()) + lnf0.max()
+        lnf = lnf0 + a.lnmass_sigma * rng.normal(size=len(comps))
+        truth["mass"] = jnp.asarray(a.total * np.exp(lnf - lnf.max()) / np.exp(lnf - lnf.max()).sum(), jnp.float32)
+    hmod = np.asarray(jax.jit(model.hess)(truth))
+    data = rng.poisson(hmod + a.bkg)
+    post = Posterior(model, data, start, bkg=a.bkg, fit=tuple(a.fit), mass_prior=a.mass_prior,
+                     lnmass_sigma=a.lnmass_sigma, mass_param=a.mass_param,
+                     soft_stars=a.soft_stars)
+    tfit0 = time.time()
+    if a.fast:
+        from popjax.fit import fast_fit
+        res, finfo = fast_fit(post, nchains=a.nchains, nwarmup=a.nwarmup, ndraws=a.ndraws, seed=a.seed,
+                              max_tree_depth=a.max_tree_depth,
+                              second_order=() if a.second_order == ["none"] else tuple(a.second_order),
+                              ncheck=a.ncheck, dense_mass=a.dense_mass, precondition=a.precondition,
+                              target_accept=a.target_accept,
+                              pilot=a.pilot)
+        th_map = jnp.asarray(finfo["theta_map"], post.data.dtype)
+        minfo = dict(seconds=finfo["map_seconds"], niter=[r["map_iter"] for r in finfo["rounds"]])
+        gpost = finfo["post"]
+    else:
+        th_map, minfo = map_fit(post, verbose=True)
+        gpost = post
     pmap = post.physical(np.asarray(th_map)[None])
-    print(f"MAP in {minfo['seconds']:.1f}s, {minfo['niter']} iters, |grad| {minfo['grad_norm']:.3g}", {k: np.round(v[0], 4).tolist() for k, v in pmap.items() if k != "mass"}, flush=True)
-    vg = jax.jit(jax.value_and_grad(post.logdensity))
+    print(f"MAP in {minfo['seconds']:.1f}s, {minfo['niter']} iters", {k: np.round(v[0], 4).tolist() for k, v in pmap.items() if k != "mass"}, flush=True)
+    if not a.fast:
+        res = nuts(post, th_map, nchains=a.nchains, nwarmup=a.nwarmup, ndraws=a.ndraws, seed=a.seed,
+                   dense_mass=a.dense_mass, max_tree_depth=a.max_tree_depth,
+                   precondition=None if a.no_laplace else a.precondition, chain_method=a.chain_method,
+                   pilot=a.pilot)
+    tfit = time.time() - tfit0
+    vg = jax.jit(jax.value_and_grad(gpost.logdensity))
     jax.block_until_ready(vg(th_map)); t1 = time.time()
     for _ in range(5):
         jax.block_until_ready(vg(th_map))
     tgrad = (time.time() - t1) / 5
-    res = nuts(post, th_map, nchains=a.nchains, nwarmup=a.nwarmup, ndraws=a.ndraws, seed=a.seed,
-               dense_mass=a.dense_mass, max_tree_depth=a.max_tree_depth,
-               precondition=None if a.no_laplace else "laplace")
     # where the truth falls in each marginal
     th_true = post.to_theta({k: np.asarray(v) for k, v in truth.items()})
     flat = res.theta.reshape(-1, post.ndim)
@@ -112,7 +139,7 @@ def cmd_run(a):
                truth={k: np.asarray(v).tolist() for k, v in truth.items()}, theta_true=th_true.tolist(),
                map=dict(theta=np.asarray(th_map).tolist(), seconds=minfo["seconds"], niter=minfo["niter"]),
                post_q16_50_84=np.quantile(flat, [0.16, 0.5, 0.84], axis=0).tolist(), qtrue=qtrue.tolist(),
-               derived=dsum, build_seconds=tbuild, grad_seconds=tgrad, device=str(jax.devices()[0]),
+               derived=dsum, build_seconds=tbuild, grad_seconds=tgrad, fit_seconds=tfit, device=str(jax.devices()[0]),
                diagnostics={k: v for k, v in d.items() if k != "logdensity"},
                config=dict(vars(a)))
     for k in ("dmod", "av", "fb"):
@@ -121,7 +148,7 @@ def cmd_run(a):
             print(f"{k}: truth {th_true[j]:.4f}  post {np.quantile(flat[:, j], [0.16, 0.5, 0.84]).round(4)}  q {qtrue[j]:.2f}")
     print({k: (round(v["truth"], 3), [round(x, 3) for x in v["q16_50_84"]]) for k, v in dsum.items()})
     print(f"rhat_max {d['rhat_max']:.3f} ess_min {d['ess_min']:.0f} div {d['divergences']} leapfrogs {d['mean_leapfrogs']:.1f} "
-          f"grad {tgrad:.3f}s  ESS/s {d['ess_per_second']:.3f}", flush=True)
+          f"grad {tgrad:.2e}s  ESS/s {d['ess_per_second']:.3f}  fit wall {tfit:.1f}s", flush=True)
     np.savez_compressed(os.path.join(a.outdir, f"samples_seed{a.seed:03d}.npz"), theta=res.theta.astype(np.float32),
                         data=data, model=hmod)
     with open(out + ".tmp", "w") as fo:
@@ -138,8 +165,8 @@ def cmd_collect(a):
     Q = np.array([r["qtrue"] for r in R])                       # (nmock, ndim)
     inside68 = (Q > 0.16) & (Q < 0.84)
     inside95 = (Q > 0.025) & (Q < 0.975)
-    nonlin = [i for i, n in enumerate(names) if not n.startswith("lnmass")]
-    lnm = [i for i, n in enumerate(names) if n.startswith("lnmass")]
+    nonlin = [i for i, n in enumerate(names) if not n.startswith(("lnmass", "spmass"))]
+    lnm = [i for i, n in enumerate(names) if n.startswith(("lnmass", "spmass"))]
     out = dict(nmock=len(R), failed_seeds=bad,
                per_param={names[i]: dict(cov68=float(inside68[:, i].mean()), cov95=float(inside95[:, i].mean()),
                                          qtrue=Q[:, i].round(3).tolist()) for i in nonlin},
@@ -164,12 +191,52 @@ def cmd_collect(a):
         json.dump(out, fo, indent=1)
 
 
+def cmd_compare(a):
+    """Side-by-side calibration of several run directories: coverage, and the
+    z-scores (median - truth) / (half 16-84% width) per parameter."""
+    for d in a.outdirs:
+        fs = sorted(glob.glob(os.path.join(d, "fit_seed*.json")))
+        R = [json.load(open(f)) for f in fs]
+        R = [r for r in R if np.all(np.isfinite(r["map"]["theta"]))]
+        if not R:
+            print(f"=== {d}: no fits"); continue
+        n = R[0]["names"]
+        Z, C = {}, {}
+        for r in R:
+            q = np.array(r["post_q16_50_84"]); q = q.T if q.shape[0] == 3 else q
+            tt = np.array(r["theta_true"]); sd = (q[:, 2] - q[:, 0]) / 2
+            qt = np.array(r["qtrue"])
+            for k in [x for x in n if not x.startswith(("lnmass", "spmass"))] + ["lnmass"]:
+                idx = [i for i, x in enumerate(n) if x.startswith(("lnmass", "spmass"))] if k == "lnmass" else [n.index(k)]
+                Z.setdefault(k, []).extend(((q[idx, 1] - tt[idx]) / sd[idx]).tolist())
+                C.setdefault(k, []).extend(((qt[idx] > 0.16) & (qt[idx] < 0.84)).tolist())
+        print(f"=== {d}: {len(R)} fits")
+        for k in Z:
+            z = np.array(Z[k])
+            print(f"  {k:9s} cov68 {np.mean(C[k]):.2f}  z mean {z.mean():+.2f} rms {np.sqrt(np.mean(z ** 2)):.2f}")
+        for k in R[0]["derived"]:
+            q = np.array([r["derived"][k]["qtrue"] for r in R])
+            fe = [(r["derived"][k]["q16_50_84"][1] - r["derived"][k]["truth"]) / abs(r["derived"][k]["truth"]) for r in R]
+            print(f"  {k:12s} cov68 {((q > 0.16) & (q < 0.84)).mean():.2f}  frac err median {np.median(fe):+.3f} rms {np.sqrt(np.mean(np.square(fe))):.3f}")
+        dg = [r["diagnostics"] for r in R]
+        stats = dict(rhat_max=[x["rhat_max"] for x in dg], ess_min=[x["ess_min"] for x in dg],
+                     divergences=[x["divergences"] for x in dg], leapfrogs=[x["mean_leapfrogs"] for x in dg],
+                     fit_seconds=[r.get("fit_seconds", np.nan) for r in R],
+                     ess_per_s=[x["ess_per_second"] for x in dg])
+        if dg[0].get("surrogate"):
+            stats["sur_ess_frac"] = [x["surrogate"]["ess_frac"] for x in dg]
+            stats["sur_max_pull"] = [x["surrogate"]["max_pull"] for x in dg]
+        for k, v in stats.items():
+            print(f"  {k:13s} min/med/max", np.round(np.nanpercentile(v, [0, 50, 100]), 3).tolist())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["run", "collect"])
+    ap.add_argument("cmd", choices=["run", "collect", "compare"])
+    ap.add_argument("--outdirs", nargs="+", help="run directories (compare)")
     ap.add_argument("--grid")
     ap.add_argument("--bc")
-    ap.add_argument("--outdir", required=True)
+    ap.add_argument("--outdir")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--ages", type=float, nargs=3, default=[8.0, 10.1, 0.1], help="lo hi step of log-age box edges")
     ap.add_argument("--fehs", type=float, nargs="+", default=[-1.5, -1.0, -0.5])
@@ -187,12 +254,25 @@ def main():
     ap.add_argument("--no-laplace", action="store_true", help="sample theta without Laplace preconditioning")
     ap.add_argument("--max-tree-depth", type=int, default=10)
     ap.add_argument("--mass-prior", default="fraction", choices=["fraction", "absolute"])
+    ap.add_argument("--mass-param", default="log", choices=["log", "softplus"])
+    ap.add_argument("--soft-stars", type=float, default=1.0, help="softplus scale: mass giving this many expected stars")
+    ap.add_argument("--lnmass-sigma", type=float, default=3.0, help="width of the ln mass-fraction prior")
+    ap.add_argument("--sfh", default="realistic", choices=["realistic", "prior"],
+                    help="mock SFH: bursts + AMR, or drawn from the fit's own mass prior")
     ap.add_argument("--nsub", type=int, default=4)
     ap.add_argument("--nq", type=int, default=10)
     ap.add_argument("--step", type=float, default=0.02)
+    ap.add_argument("--fast", action="store_true", help="fit with the BasisExpansion surrogate (popjax.fit.fast_fit)")
+    ap.add_argument("--second-order", nargs="+", default=["dmod", "av", "alpha", "fb"],
+                    help="parameters with second-order terms in the surrogate ('none' = linear)")
+    ap.add_argument("--ncheck", type=int, default=100, help="draws checked against the exact model")
+    ap.add_argument("--target-accept", type=float, default=0.9)
+    ap.add_argument("--precondition", default="laplace", choices=["laplace", "pilot"])
+    ap.add_argument("--pilot", type=int, default=200, help="pilot warmup = draws per chain (precondition pilot)")
+    ap.add_argument("--chain-method", default="sequential", choices=["sequential", "vmap"])
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
-    {"run": cmd_run, "collect": cmd_collect}[a.cmd](a)
+    {"run": cmd_run, "collect": cmd_collect, "compare": cmd_compare}[a.cmd](a)
 
 
 if __name__ == "__main__":

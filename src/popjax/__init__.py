@@ -9,4 +9,4 @@ from .tracks import TrackSet, make_isochrones, build_eep_grid_tracks  # noqa: F4
 from .imf import PowerLawIMF, kroupa, salpeter  # noqa: F401
 from .hess import HessGrid, Response, poisson_lnlike, poisson_lr  # noqa: F401
 from .model import CMDModel, components_grid  # noqa: F401
-from .fit import Posterior, map_fit, nuts, laplace, fisher  # noqa: F401
+from .fit import Posterior, map_fit, nuts, laplace, fisher, BasisExpansion, fast_fit, check_surrogate  # noqa: F401

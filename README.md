@@ -25,7 +25,10 @@ Stage 1: isochrone representation; stage 2 (started): deposition engine.
   end to end. See `docs/deposition_engine.md`.
 * Fitting (`popjax.fit`): Poisson posterior over SFH masses, distance, A_V,
   IMF slopes and binary fraction; MAP (EM + L-BFGS + Fisher scoring) and
-  blackjax NUTS with Laplace preconditioning. See `docs/fitting.md`.
+  blackjax NUTS with Laplace preconditioning. `fast_fit` samples the same
+  posterior on a quadratic surrogate of the model basis: ~2.5 min on a
+  32-core CPU node or ~1 min on a GPU, vs ~40 min exact. See
+  `docs/fitting.md`.
 * `popjax.isogrid.EEPGrid`: dense EEP grid with jit/grad/vmap-able
   bilinear or C1 cubic-Hermite interpolation in (log age, [M/H]).
 * `popjax.emulator`: small pure-JAX MLP (used for the grid-vs-emulator study

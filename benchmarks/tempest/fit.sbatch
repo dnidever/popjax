@@ -11,6 +11,7 @@
 # NUTS mock-recovery fits.  Restartable: a mock whose JSON exists is skipped.
 #   STEP=smoke   one short fit (timing, CUDA check)
 #   STEP=mocks   one mock per array task: sbatch --array=0-19 ...
+#   STEP=fastdev one surrogate (fast_fit) fit, SEED=n (default 0)
 #   STEP=collect coverage summary
 # Extra fit_validate.py options can be passed in ARGS (no commas).
 set -euo pipefail
@@ -28,6 +29,7 @@ echo "== $STEP $(date)"
 case $STEP in
   smoke)   $PY run $G --outdir $OUT --seed 0 --nchains 2 --nwarmup 200 --ndraws 200 --force $ARGS ;;
   mocks)   $PY run $G --outdir $OUT --seed ${SLURM_ARRAY_TASK_ID:-0} $ARGS ;;
+  fastdev) $PY run $G --outdir $OUT --seed ${SEED:-0} --force --fast --random-nonlin $ARGS ;;
   collect) $PY collect --outdir $OUT ;;
 esac
 echo "== done $(date)"
