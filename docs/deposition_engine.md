@@ -180,11 +180,16 @@ on the AGB. File: `mist_v12_eepgrid_hb_d002.npz`, 161 ages × 14 [Fe/H] ×
   isochrone in the CMD, median over ages; `docs/results/hb/`):
   * **[Fe/H] −2.0 to +0.5:** 2–9 mmag (p90 6–130 mmag; the p90 is largest at
     log age < 8.9, among the blue loops).
-  * **[Fe/H] −3.0 and −2.5, log age ≥ 8.9:** 0.4–0.7 mag off. The old,
-    very metal-poor HB of our isochrones and of the published ones disagree.
-    I haven't diagnosed it yet; it could be bad HB tracks in those two sets,
-    or differences in how MIST's `iso` code treats them. Don't use the HB
-    grid below [Fe/H] = −2 until this is understood.
+  * **[Fe/H] −3.0 and −2.5, log age ≥ 8.9:** 0.4–0.7 mag off, and the
+    published isochrones are the inconsistent ones. At −2.5 and 10 Gyr,
+    the published HB sits at initial masses 0.893–0.898 M☉. The −2.5
+    tracks themselves say a 0.90 M☉ star reaches the ZACHEB at log age
+    9.90 (7.9 Gyr), and the star arriving there at 10 Gyr is 0.84 M☉,
+    which is what popjax uses (ZAHB log Teff 3.88 vs the published 4.01).
+    At −2.0 both agree (0.843 M☉). Our MS/RGB at −2.5 match the published
+    isochrones, so only the published HB at the lowest metallicities uses
+    masses that don't follow the track lifetimes. Popjax follows the tracks
+    here as everywhere else.
   * **Early AGB:** 2–15 mmag at [Fe/H] ≥ −2.
 * **Age interpolation** (held out at 0.02 dex training spacing):
   * core He burning: 4–14 mmag median (p90 14–65);
@@ -216,8 +221,8 @@ amplitudes as extra linear parameters.
 
 * **Model physics.**
   * Phases after the RGB tip: core He burning and the early AGB are in the
-    HB grid (above). The TP-AGB is still masked, and the HB below
-    [Fe/H] = −2 disagrees with MIST's published isochrones.
+    HB grid (above). The TP-AGB is still masked. Below [Fe/H] = −2 the
+    published MIST HB disagrees with the tracks (popjax follows the tracks).
   * Post-MS star counts for log age < 8.9 inherit 3–8% steps from the MIST
     track mass spacing (see the isochrone doc). Weights from track lifetimes
     would fix that.
