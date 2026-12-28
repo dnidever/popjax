@@ -119,13 +119,81 @@ statistic at the MAP) summed over regions of the CMD:
 
 Outputs: `work_smash/hb0.02`, `work_smash/hb0.04`.
 
+## Faint main sequence: errors, completeness and zero points (2026-12-28)
+
+`benchmarks/smash_residuals.py` splits the misfit by region and, on the
+main sequence (g−i −0.3..1.3), compares the luminosity function and the
+16–84% colour width of data and model in 0.5-mag bins of i.
+
+**The photometric errors are right.** The MS colour width ratio
+(data/model) is 0.96–1.05 at every magnitude in the base fit (1.1 only in
+the last bin, i 23–23.5). So the Gaussian error model is not what is wrong;
+the misfit is in the *numbers* of stars.
+
+**The luminosity function is off.** Data/model by i in the base fit:
+
+| i | 20.25 | 20.75 | 21.25 | 21.75 | 22.25 | 22.75 | 23.25 |
+|---|---|---|---|---|---|---|---|
+| base | 0.94 | 1.05 | 1.07 | 1.15 | 1.15 | 1.01 | 0.81 |
+| comp −0.4 | 0.91 | 1.03 | 1.04 | 1.11 | 1.10 | 0.99 | 0.90 |
+| comp −0.6 | 0.89 | 1.02 | 1.02 | 1.08 | 1.06 | 0.97 | 0.99 |
+| comp −0.8 | 0.86 | 0.98 | 0.98 | 1.03 | 1.01 | 0.96 | 1.15 |
+
+The model has too many stars in the faintest bin (the error-based
+completeness is too optimistic), and there is a 5–15% hump at i 21.5–22.5,
+just below the old turnoff.
+
+**Completeness scan.** `--comp-shift` moves both 50% magnitudes
+(g50 25.17, i50 24.27) by the same amount:
+
+| shift | PLR total | MS | RGB | RC | HB | dmod | A_V | t50 (Gyr) |
+|---|---|---|---|---|---|---|---|---|
+| 0 (base) | 70,234 | 40,843 | 4,675 | 5,190 | 3,611 | 18.28 | 0.26 | 6.3 |
+| **−0.4** | **68,523** | 38,948 | 3,996 | 5,448 | 3,892 | 18.26 | 0.27 | 7.1 |
+| −0.6 | 71,926 | 41,973 | 3,502 | 5,839 | 4,233 | 18.26 | 0.28 | 7.7 |
+| −0.8 | 84,602 | 53,746 | 5,676 | 3,935 | 3,929 | 18.31 | 0.31 | 8.2 |
+| −1.2 | 158,812 | 121,534 | 8,890 | 4,133 | 5,275 | 18.31 | 0.32 | 8.9 |
+
+(thestorm: t50 5.6 Gyr.) The faintest bin wants a shift of about −0.6, but
+the total is best at −0.4: shifting further makes the model too few stars
+at i 22–23 and the misfit grows fast. The MAP loop does not converge on
+this field (`ok=False`), so differences of ~1–2k between runs are near the
+noise. **The hump at i 21.5–22.5 stays for every shift**, so completeness
+can't remove it. t50 also moves older as completeness drops (the old
+turnoff gets more weight), which takes it further from thestorm.
+
+**Fixed g zero point** (comp −0.6; zp_g is added to the model g mags):
+
+| zp_g | PLR total | MS | RGB | RC | HB | dmod | A_V | t50 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 71,926 | 41,973 | 3,502 | 5,839 | 4,233 | 18.26 | 0.28 | 7.7 |
+| −0.04 | 73,302 | 42,862 | 5,574 | 4,165 | 3,603 | 18.19 | 0.35 | 8.0 |
+| −0.08 | 74,801 | 44,027 | 5,318 | 5,181 | 3,655 | 18.17 | 0.42 | 7.6 |
+
+A bluer model g makes things worse. The fit puts the colour shift back
+into A_V (0.28 → 0.42) and pulls the distance in; the hump does not change.
+So the RGB colour offset is not a plain zero-point error, which matches the
+NUTS session's finding that a free zp is degenerate with dmod/A_V.
+
+**What is left.** The hump just below the old MSTO, together with a
+distance (18.26–18.28) shorter than the usual 18.5 for this part of the
+SMC, points to the model's turnoff/subgiant region and the RGB/RC not
+agreeing on one distance and age. Candidates: the isochrone set (MIST vs
+PARSEC turnoff shapes, the [Fe/H] offset of 0.3–0.5 dex against thestorm),
+the binary model (fb fixed), and crowding, which moves stars brighter by
+blending rather than adding Gaussian scatter. Artificial-star tests for
+this field would settle the completeness question directly.
+
+Outputs: `work_smash/comp-{0.4,0.8,1.2}`, `work_smash/c06_zp{0.0,-0.04,-0.08}`;
+JSON in `docs/results/smash/` (`residuals_comp.json`, `residuals_zp.json`,
+`fit_*.json`, `compare_*.json`); `docs/figures/smash/hess_comp-0.4.png`.
+
 ## Next steps
 
-* Find the faint-MS problem (bright-cut fit; artificial-star completeness if
-  SMASH has it for this field).
-* Fit the colour zero point: `params["zp"]` is in CMDModel (718396c); the
-  NUTS session is adding it to the fitter.
-* HB mass-loss spread: done (`hb_spread`), and it is a small effect here.
+* Use `--comp-shift -0.4` as the default for this field until there are
+  artificial-star tests.
+* Find the cause of the MS hump at i 21.5–22.5: refit with PARSEC isochrones,
+  and with free binary fraction / a crowding (blend) term.
 * A foreground model split into parts, or a TRILEGAL/Besançon template.
 * Then refit, with the random-walk prior, and repeat the comparison with
   thestorm.

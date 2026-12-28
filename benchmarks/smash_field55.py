@@ -99,6 +99,7 @@ def setup(a):
         mm = np.arange(18, 28, 0.001)
         g50 = float(mm[np.argmin(np.abs(10 ** np.polyval(cg, mm) - a.comp_err))])
         i50 = float(mm[np.argmin(np.abs(10 ** np.polyval(ci, mm) - a.comp_err))])
+    g50, i50 = g50 + a.comp_shift, i50 + a.comp_shift
     comp = lambda m50: (lambda m: 1.0 / (1.0 + np.exp(a.comp_alpha * (np.asarray(m) - m50))))
     hg = HessGrid(color_range=tuple(a.color_range), dcolor=a.dcolor, mag_range=tuple(a.mag_range), dmag=a.dmag,
                   blue="DECam_g", red="DECam_i", step=a.step, pad=1.0)
@@ -135,6 +136,8 @@ def cmd_fit(a):
     model, data, comps, hg, info = setup(a)
     print(json.dumps(info), flush=True)
     start = dict(dmod=a.dmod, av=a.av, alpha=np.array([1.3, 2.3]), fb=0.5)
+    if a.zp_g != 0.0:
+        start["zp"] = np.array([a.zp_g, 0.0])          # fixed g zero point (model g + zp_g)
     fit = ("dmod", "av") + (("alpha", "fb") if a.free_imf else ())
     priors = dict(dmod=(a.dmod, 0.3), av=(a.av, 0.3))
     if a.free_imf:
@@ -288,11 +291,13 @@ def main():
     ap.add_argument("--comp-alpha", type=float, default=2.63)
     ap.add_argument("--comp-method", choices=["err", "lf"], default="err")
     ap.add_argument("--comp-err", type=float, default=0.2)
+    ap.add_argument("--comp-shift", type=float, default=0.0, help="add to both 50%% completeness mags (profile scans)")
     ap.add_argument("--dmod", type=float, default=18.5); ap.add_argument("--av", type=float, default=0.26)
     ap.add_argument("--bkg", type=float, default=0.05)
     ap.add_argument("--free-imf", action="store_true")
     ap.add_argument("--hb-spread", type=float, default=0.0, help="HB mass-loss spread (Msun), CMDModel(hb_spread=)")
     ap.add_argument("--hb-nodes", type=int, default=4)
+    ap.add_argument("--zp-g", type=float, default=0.0, help="fixed zero-point offset added to model g")
     ap.add_argument("--sfh-prior", default=None, help="JSON dict passed to Posterior(sfh_prior=...)")
     ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
     ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)
