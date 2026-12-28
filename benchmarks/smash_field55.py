@@ -113,7 +113,8 @@ def setup(a):
     grid = EEPGrid.load(a.grid)
     bct = BCTable.load(a.bc)
     t0 = time.time()
-    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=0.1, templates=T[None])
+    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=0.1, templates=T[None],
+                     hb_spread=a.hb_spread, hb_nodes=a.hb_nodes)
     info = dict(nstars=int(len(obs["g"])), nstars_in_hess=float(data.sum()), g50=g50, i50=i50,
                 err_coef_g=cg.tolist(), err_coef_i=ci.tolist(), err_floor=floor, field_stars=int(len(fg)),
                 field_in_hess=float(T.sum()), ebv_median=float(np.median(obs["ebv"])), build_seconds=time.time() - t0,
@@ -290,6 +291,8 @@ def main():
     ap.add_argument("--dmod", type=float, default=18.5); ap.add_argument("--av", type=float, default=0.26)
     ap.add_argument("--bkg", type=float, default=0.05)
     ap.add_argument("--free-imf", action="store_true")
+    ap.add_argument("--hb-spread", type=float, default=0.0, help="HB mass-loss spread (Msun), CMDModel(hb_spread=)")
+    ap.add_argument("--hb-nodes", type=int, default=4)
     ap.add_argument("--sfh-prior", default=None, help="JSON dict passed to Posterior(sfh_prior=...)")
     ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
     ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)

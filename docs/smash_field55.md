@@ -94,14 +94,38 @@ run (`ok = False`), but the draws of the default and random-walk runs pass
 the full-model check (ess_frac 0.86–0.87). The random-walk prior samples
 ~40× more efficiently. See `docs/fitting.md`.
 
+## HB mass-loss spread and where the misfit is (2026-12-28)
+
+I refit with `--hb-spread 0.02` and `0.04` (M☉), with everything else as in
+the base run. The table gives the misfit (Poisson likelihood-ratio
+statistic at the MAP) summed over regions of the CMD:
+
+| region | base | σ = 0.02 | σ = 0.04 |
+|---|---|---|---|
+| main sequence, i > 21.5 | 40,843 | 40,736 | 40,672 |
+| red clump, g−i 0.85–1.15, i 18–19 | 5,190 | 5,073 | 5,257 |
+| RGB, g−i 0.85–1.4, i < 21.5 | 4,675 | 4,723 | 4,896 |
+| HB, g−i < 0.85, i 17.8–19.6 | 3,611 | 3,622 | 3,564 |
+| all 4,213 bins | 70,234 | 70,041 | 70,201 |
+
+* **The spread barely matters for this field.** It improves the total by
+  only ~190 at σ = 0.02 M☉. Distance (18.28), A_V (0.26) and the SFH don't
+  change (t50 6.3 Gyr).
+* **The HB is not a big part of the misfit.** The thin blue-HB line in the
+  residual image looks striking, but it is only ~5% of the total.
+* **58% of the misfit is the faint main sequence.** That is the thing to
+  fix next: the errors and completeness, and probably crowding scatter
+  that a Gaussian error model doesn't have.
+
+Outputs: `work_smash/hb0.02`, `work_smash/hb0.04`.
+
 ## Next steps
 
 * Find the faint-MS problem (bright-cut fit; artificial-star completeness if
   SMASH has it for this field).
 * Fit the colour zero point: `params["zp"]` is in CMDModel (718396c); the
   NUTS session is adding it to the fitter.
-* HB mass-loss spread (convolve the CHeB segment over a range of ZAHB
-  masses), or mask the HB region for now.
+* HB mass-loss spread: done (`hb_spread`), and it is a small effect here.
 * A foreground model split into parts, or a TRILEGAL/Besançon template.
 * Then refit, with the random-walk prior, and repeat the comparison with
   thestorm.

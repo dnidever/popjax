@@ -207,6 +207,39 @@ on the AGB. File: `mist_v12_eepgrid_hb_d002.npz`, 161 ages × 14 [Fe/H] ×
 
 ![Monte Carlo vs model with the red clump, log age 9.6–9.7](figures/hb/mc_vs_model_logage9.6_fine.png)
 
+### HB mass-loss spread
+
+MIST uses a single Reimers η, so all stars of one age and [Fe/H] land at the
+same HB point, and the model HB is a thin line. Real HBs have a spread in
+envelope mass (σ ≈ 0.02–0.03 M☉ in globular clusters). Set it with
+`CMDModel(..., hb_spread=σ_M, hb_nodes=4)`.
+
+* **How it works.** For a star with a degenerate helium core, the core
+  mass at the tip hardly depends on initial mass. So an HB star that lost
+  ΔM more mass looks like the HB star of a slightly older isochrone at the
+  same [Fe/H], whose initial mass is lower by ΔM.
+  * The points after the tip (core He burning, early AGB) are taken from
+    `hb_nodes` isochrones at log-age offsets Δ = −ΔM / (dM_ZAHB/d log age),
+    with ΔM Gaussian.
+  * The Gaussian quantiles are staggered across each component's sub-ages,
+    so a box gets `hb_nodes` × (number of sub-ages) HB masses instead of a
+    few discrete lines.
+  * The spread is tapered to zero for ZAHB initial masses 1.8–2.2 M☉
+    (non-degenerate cores, where the trick is wrong and mass loss is
+    negligible).
+  * Shifted ages are clipped to the grid, so the oldest box gets slightly
+    less spread on the old side.
+* **Cost:** the post-tip points are repeated `hb_nodes` times, about 2× the
+  points for 4 nodes.
+* **Check** (`benchmarks/hb_spread_check.py`, σ = 0, 0.02, 0.04 M☉):
+  * star counts are conserved to 0.3–0.6%;
+  * the pre-tip diagram is unchanged;
+  * at 10 Gyr the metal-poor HB stretches blueward, by about 0.2 mag in g−i
+    at σ = 0.04 M☉ for [Fe/H] = −1.5;
+  * the metal-rich red clump hardly changes.
+
+![HB mass-loss spread](figures/hb/hb_spread.png)
+
 ## Fixed templates (foreground / background)
 
 `CMDModel(..., templates=T)` adds fixed Hess diagrams with free amplitudes,

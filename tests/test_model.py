@@ -90,3 +90,45 @@ def test_zero_point_shift():
     assert np.abs(h1 - np.asarray(model.hess(p))).max() > 0
     g = jax.grad(lambda z: model.hess(dict(p, zp=z)).sum())(jnp.array([0.05, 0.0]))
     assert np.all(np.isfinite(np.asarray(g)))
+
+
+def _toy_grid_hb():
+    """Like _toy_grid, with post-tip segments (3, 5, 4) after the 30 pre-tip rows."""
+    la = np.array([9.0, 9.5, 10.0])
+    mh = np.array([-1.0, -0.5])
+    seg = (10, 10, 9, 3, 5, 4)
+    ne = sum(seg) + 1
+    v = np.zeros((3, 2, ne, 7))
+    for i, a in enumerate(la):
+        for j, m in enumerate(mh):
+            e = np.linspace(0, 1, ne)
+            mini = 0.1 + (1.2 - 0.3 * (a - 9)) * e
+            hb = np.arange(ne) > 29
+            # post-tip: hot HB whose temperature rises as the initial (and so HB) mass drops
+            logte = np.where(hb, 3.75 + 0.6 * (1.0 - mini), 3.5 + 0.3 * e - 0.02 * m)
+            v[i, j, :, 0] = logte
+            v[i, j, :, 1] = np.where(hb, 1.7, -2.0 + 2.5 * e)
+            v[i, j, :, 2] = np.where(hb, 2.5, 5.0 - 1.0 * e)
+            v[i, j, :, 3] = np.log10(mini)
+            v[i, j, :, 4] = np.log10(mini)
+            v[i, j, :, 5] = np.log10(np.gradient(mini))
+    return EEPGrid(la, mh, v, segments=seg)
+
+
+def test_hb_spread_conserves_numbers_and_smears():
+    hg = HessGrid(color_range=(-1.0, 2.0), dcolor=0.05, mag_range=(14.0, 26.0), dmag=0.2,
+                  blue="b1", red="b2", step=0.02, pad=1.0)
+    R = Response.gaussian(hg, lambda m: 0.01 + 0 * m, lambda m: 0.01 + 0 * m)
+    comps = [(9.4, 9.8, -1.0)]
+    g = _toy_grid_hb()
+    p = _params([1e5])
+    m0 = CMDModel(g, _toy_bc(), R, comps, nsub=2, nq=3)
+    m1 = CMDModel(g, _toy_bc(), R, comps, nsub=2, nq=3, hb_spread=0.05, hb_nodes=4)
+    h0, h1 = np.asarray(m0.hess(p)), np.asarray(m1.hess(p))
+    assert abs(h1.sum() / h0.sum() - 1) < 0.02
+    assert np.abs(h1 - h0).max() > 0
+    assert np.all(np.abs(m1.hb_dlogage) > 0)
+    # the HB occupies more colour bins with the spread
+    assert (h1 > 1e-3 * h1.max()).sum() > (h0 > 1e-3 * h0.max()).sum()
+    gr = jax.grad(lambda d: m1.hess(dict(p, dmod=d)).sum())(18.5)
+    assert np.isfinite(float(gr))

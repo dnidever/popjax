@@ -20,6 +20,20 @@ model evaluation only applies the fit parameters:
 ``hess(params)`` is jit/grad-able; ``basis(params)`` returns one Hess
 diagram per component for linear (fixed-nonlinear-parameter) SFH solves.
 
+**HB mass-loss spread.** ``hb_spread`` (Msun, default 0 = off) smears the
+phases after the RGB tip (core He burning, early AGB) over a Gaussian
+spread in HB mass.  MIST uses one Reimers eta, so every star of a given age
+and [Fe/H] lands on the same HB point.  For a degenerate-core star the tip
+core mass hardly depends on initial mass, so an HB star with dM more mass
+lost looks like the HB star of a slightly older isochrone at the same [Fe/H]
+(initial mass lower by dM): the post-tip points are taken from ``hb_nodes``
+isochrones at age offsets dla = -dM / (dM_ZAHB/dlogage), each with weight
+1/hb_nodes, with Gaussian quantiles staggered across a component's
+sub-ages.  The spread tapers to 0 for ZAHB initial masses between
+``hb_taper`` (non-degenerate cores, where the trick is wrong and the mass
+loss negligible).  Shifted ages are clipped to the grid.  Needs an EEP grid
+with the HB segments (more than 3 segments).
+
 **Fixed templates.** ``templates`` (ntemp, nc, nm) are extra Hess diagrams
 that do not depend on the population parameters, e.g. a Milky Way
 foreground model or an empirical background field.  Their amplitudes are
@@ -29,6 +43,8 @@ returns ``ncomp + ntemp`` diagrams, and ``hess`` adds sum_j a_j T_j.  Use
 """
 
 from __future__ import annotations
+
+import dataclasses
 
 import numpy as np
 import jax
@@ -46,7 +62,7 @@ def components_grid(logage_edges, fehs):
 class CMDModel:
     def __init__(self, eepgrid, bct, response, components, nsub=4, nq=10, qmin=0.1, av_ref=0.5,
                  imf_breaks=(0.08, 0.5, 300.0), imf_mnorm=(0.08, 100.0), sub_logage=None, templates=None,
-                 build_chunk=256):
+                 build_chunk=256, hb_spread=0.0, hb_nodes=4, hb_taper=(1.8, 2.2)):
         self.response = response
         self.templates = None if templates is None else jnp.asarray(np.asarray(templates), jnp.float32)
         if self.templates is not None and self.templates.ndim == 2:
@@ -82,18 +98,57 @@ class CMDModel:
         # once can need >100 GB for a few thousand isochrones); fixed chunk
         # size so it compiles once
         build = jax.jit(jax.vmap(lambda x, y: SSPPoints.build(eepgrid(x, y), iq, y, bct, bands, nsub, nq, qmin, av_ref)))
-        n = len(X)
-        cs = int(min(n, build_chunk))
-        parts = []
-        for i0 in range(0, n, cs):
-            xs, ys = X[i0:i0 + cs], Y[i0:i0 + cs]
-            m = len(xs)
-            if m < cs:
-                xs = np.concatenate([xs, np.full(cs - m, xs[-1], np.float32)])
-                ys = np.concatenate([ys, np.full(cs - m, ys[-1], np.float32)])
-            part = build(jnp.asarray(xs), jnp.asarray(ys))
-            parts.append(jax.tree_util.tree_map(lambda a, m=m: a[:m] if a.ndim >= 1 and a.shape[0] == cs else a, part))
-        pts = jax.tree_util.tree_map(lambda *a: jnp.concatenate(a, 0) if a[0].ndim >= 1 and a[0].shape[0] <= cs else a[0], *parts)
+
+        def build_all(X, Y):
+            n = len(X)
+            cs = int(min(n, build_chunk))
+            parts = []
+            for i0 in range(0, n, cs):
+                xs, ys = X[i0:i0 + cs], Y[i0:i0 + cs]
+                m = len(xs)
+                if m < cs:
+                    xs = np.concatenate([xs, np.full(cs - m, xs[-1], np.float32)])
+                    ys = np.concatenate([ys, np.full(cs - m, ys[-1], np.float32)])
+                part = build(jnp.asarray(xs), jnp.asarray(ys))
+                parts.append(jax.tree_util.tree_map(lambda a, m=m: a[:m] if a.ndim >= 1 and a.shape[0] == cs else a, part))
+            return jax.tree_util.tree_map(lambda *a: jnp.concatenate(a, 0) if a[0].ndim >= 1 and a[0].shape[0] <= cs else a[0], *parts)
+
+        pts = build_all(X, Y)
+        P = pts.m_lo.shape[-1]
+        self.pw = None                                                  # per-point weight multiplier
+        self.hb_spread = float(hb_spread)
+        if hb_spread > 0:
+            seg = list(eepgrid.segments)
+            if len(seg) <= 3:
+                raise ValueError("hb_spread needs an EEP grid with the post-RGB-tip segments")
+            npre = sum(seg[:3]) + 1                                     # rows up to and including the tip
+            izahb = sum(seg[:4])                                        # ZACHEB row
+            cut = npre * nsub                                           # first post-tip point
+            ev = jax.jit(jax.vmap(lambda x, y: 10 ** eepgrid(x, y)[izahb, iq["logMini"]]))
+            h = 0.01
+            mz = np.asarray(ev(jnp.asarray(X), jnp.asarray(Y)))
+            dmdla = (np.asarray(ev(jnp.asarray(X + h), jnp.asarray(Y))) -
+                     np.asarray(ev(jnp.asarray(X - h), jnp.asarray(Y)))) / (2 * h)
+            lo_t, hi_t = hb_taper
+            taper = np.clip((hi_t - mz) / (hi_t - lo_t), 0.0, 1.0)
+            ok = np.isfinite(dmdla) & (dmdla < 0) & np.isfinite(taper)
+            from scipy.special import ndtri
+            K = int(hb_nodes)
+            j = np.tile(np.arange(ns), len(self.components))            # sub-age index of each isochrone
+            u = (np.arange(K)[None, :] + (j[:, None] + 0.5) / ns) / K   # staggered quantiles (n, K)
+            z = ndtri(u)
+            # z > 0 = less HB mass = older isochrone (dmdla < 0, so dla > 0)
+            dla = np.where(ok[:, None], -hb_spread * taper[:, None] * z / np.where(ok, dmdla, -1.0)[:, None], 0.0)
+            self.hb_dlogage = dla
+            Xk = np.clip(X[:, None] + dla, float(ga.min()), float(ga.max())).astype(np.float32)
+            fields = ("m_lo", "dm", "M0", "k", "M0b", "kb")             # per-point arrays (n, P, ...)
+            cat = {f: [getattr(pts, f)[:, :cut]] for f in fields}
+            for k in range(K):
+                pk = build_all(Xk[:, k], Y)
+                for f in fields:
+                    cat[f].append(getattr(pk, f)[:, cut:])
+            pts = dataclasses.replace(pts, **{f: jnp.concatenate(cat[f], 1) for f in fields})
+            self.pw = jnp.asarray(np.concatenate([np.ones(cut), np.full(K * (P - cut), 1.0 / K)]), jnp.float32)
         nc = len(self.components)
         self.points = jax.tree_util.tree_map(lambda a: a.reshape((nc, ns) + a.shape[1:]) if a.ndim >= 2 else a, pts)
         # q, dq are shared (not batched) — undo the vmap batching on them
@@ -137,6 +192,8 @@ class CMDModel:
             ms, mb = ms + zp, mb + zp
         ws, wb = p.weights(self.imf(params["alpha"]), params["fb"])
         tw = self.tw[..., None]
+        if self.pw is not None:
+            tw = tw * self.pw
         return ms, mb, ws * tw, wb * tw[..., None]
 
     def basis(self, params):
