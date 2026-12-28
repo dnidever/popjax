@@ -181,3 +181,84 @@ def test_softplus_mass_param_is_a_reparametrization():
     z = (flat.mean(0) - np.asarray(th_s)) / flat.std(0)
     assert np.all(np.abs(z) < 4), z
     assert res.diagnostics["surrogate"]["ess_frac"] > 0.5
+
+
+TOY_COMPS = [(8.0, 8.1, -1.0), (8.1, 8.2, -1.0), (8.2, 8.3, -1.0)]
+
+
+def _lnsfr(post, th):
+    lnm = np.asarray(th[:3], float)
+    return lnm - np.log([10 ** hi - 10 ** lo for lo, hi, _ in TOY_COMPS])
+
+
+def test_random_walk_prior_values():
+    m, d = _data()
+    base = Posterior(m, d, START, bkg=0.05)
+    th = jnp.asarray(base.to_theta(TRUE))
+    p0, _ = base.unpack(th)
+    s = _lnsfr(base, th)
+    for sp, ref in [
+            (dict(order=1, sigma=0.7), -0.5 * np.sum((np.diff(s) / 0.7) ** 2) - 2 * np.log(0.7)),
+            (dict(order=2, sigma=0.5), -0.5 * ((s[0] - 2 * s[1] + s[2]) / 0.5) ** 2 - np.log(0.5)),
+            (dict(order=1, sigma=0.3, nu=2.0), -1.5 * np.sum(np.log1p((np.diff(s) / 0.3) ** 2 / 2.0)) - 2 * np.log(0.3))]:
+        post = Posterior(m, d, START, bkg=0.05, sfh_prior=sp, components=TOY_COMPS)
+        p, _ = post.unpack(th)
+        assert float(post.lnprior(p, th) - base.lnprior(p0, th)) == pytest.approx(ref, rel=1e-4, abs=1e-3)
+    # [Fe/H] coupling: one box per metallicity at the same age
+    comps = [(8.0, 8.1, -1.5), (8.0, 8.1, -1.0), (8.0, 8.1, -0.5)]
+    post = Posterior(m, d, START, bkg=0.05, sfh_prior=dict(feh_sigma=0.5), components=comps)
+    p, _ = post.unpack(th)
+    ref = -0.5 * np.sum((np.diff(np.asarray(th[:3], float)) / 0.5) ** 2)
+    assert float(post.lnprior(p, th) - base.lnprior(p0, th)) == pytest.approx(ref, rel=1e-4, abs=1e-3)
+    with pytest.raises(ValueError):
+        Posterior(m, d, START, bkg=0.05, sfh_prior=dict(order=1))           # needs components
+
+
+def test_dirichlet_prior():
+    m, d = _data()
+    post = Posterior(m, d, START, bkg=0.05, sfh_prior=dict(dirichlet_a=0.3))
+    th = jnp.asarray(post.to_theta(TRUE))
+    p, _ = post.unpack(th)
+    lnm = np.asarray(th[:3], float)
+    lnf = lnm - np.log(np.exp(lnm).sum())
+    ref = 0.3 * lnf.sum() - 0.5 * np.sum(((np.asarray(TRUE["alpha"]) - [1.3, 2.3]) / [0.3, 0.5]) ** 2)
+    assert float(post.lnprior(p, th)) == pytest.approx(ref, rel=1e-5)
+    p2, _ = post.unpack(th.at[:3].add(2.0))
+    assert float(post.lnprior(p2, th.at[:3].add(2.0))) == pytest.approx(float(post.lnprior(p, th)), abs=1e-4)
+
+
+def test_free_sigma_random_walk_fast_fit():
+    m, d = _data()
+    post = Posterior(m, d, START, bkg=0.05, sfh_prior=dict(order=1, sigma_scale=1.0), components=TOY_COMPS)
+    assert post.names[-1] == "sfh_lnsigma" and post.ndim == 3 + 5 + 1
+    th = jnp.asarray(post.to_theta(dict(TRUE, sfh_sigma=0.8)))
+    p, logj = post.unpack(th)
+    assert float(p["sfh_sigma"]) == pytest.approx(0.8, rel=1e-5)
+    # half-normal hyperprior + Jacobian: the density of ln sigma
+    ref = float(post.logdensity(th.at[-1].set(np.log(0.4)))) - float(post.logdensity(th))
+    s = _lnsfr(post, th)
+    lp = lambda sg: -0.5 * sg ** 2 - 0.5 * np.sum((np.diff(s) / sg) ** 2) - 2 * np.log(sg) + np.log(sg)
+    assert ref == pytest.approx(lp(0.4) - lp(0.8), abs=2e-3)
+    res, info = fast_fit(post, nchains=4, nwarmup=300, ndraws=400, ncheck=50, verbose=False)
+    assert res.diagnostics["surrogate"]["ess_frac"] > 0.5
+    flat = res.theta.reshape(-1, post.ndim)
+    tt = post.to_theta(TRUE)
+    z = (flat.mean(0) - tt) / flat.std(0)
+    assert np.all(np.abs(z[:-1]) < 4), z
+    assert "sfh_sigma" in post.physical(flat[:5])
+
+
+def test_random_walk_skips_templates():
+    m, d = _data()
+    th = None
+    ref = None
+    for comps in (TOY_COMPS[:2], TOY_COMPS[:2] + [None], TOY_COMPS[:2] + [("field", "field", "field")]):
+        post = Posterior(m, d, START, bkg=0.05, sfh_prior=dict(order=1, sigma=0.7), components=comps)
+        assert post._rw_D.shape == (1, 3)
+        th = jnp.asarray(post.to_theta(TRUE)) if th is None else th
+        p, _ = post.unpack(th)
+        v = float(post.lnprior_sfh(p, th[:3]))
+        ref = v if ref is None else ref
+        assert v == pytest.approx(ref)
+    s = _lnsfr(post, th)
+    assert ref == pytest.approx(-0.5 * ((s[1] - s[0]) / 0.7) ** 2 - np.log(0.7), rel=1e-4)

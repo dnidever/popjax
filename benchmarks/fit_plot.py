@@ -28,17 +28,20 @@ def main():
     import matplotlib.pyplot as plt
     import jax
     import jax.numpy as jnp
-    from fit_validate import make_model
+    from fit_validate import make_model, sfh_prior_args
     from popjax.fit import Posterior
 
     r = json.load(open(os.path.join(a.rundir, f"fit_seed{a.seed:03d}.json")))
-    cfg = argparse.Namespace(**r["config"]); cfg.grid, cfg.bc = a.grid, a.bc
+    cfg = argparse.Namespace(**dict(dict(rw_order=0, rw_sigma=1.0, rw_sigma_scale=0.0, rw_nu=0.0, feh_sigma=0.0,
+                                         dirichlet_a=0.0), **r["config"]))
+    cfg.grid, cfg.bc = a.grid, a.bc
     S = np.load(os.path.join(a.rundir, f"samples_seed{a.seed:03d}.npz"))
     model, comps, hg = make_model(cfg)
     tr = r["truth"]
     start = dict(dmod=tr["dmod"] + 0.05, av=max(tr["av"] - 0.05, 0.02), alpha=jnp.array([1.3, 2.3]), fb=0.3)
     post = Posterior(model, S["data"], start, bkg=cfg.bkg, fit=tuple(cfg.fit), mass_prior=cfg.mass_prior,
-                     lnmass_sigma=cfg.lnmass_sigma, mass_param=getattr(cfg, "mass_param", "log"))
+                     lnmass_sigma=cfg.lnmass_sigma, mass_param=getattr(cfg, "mass_param", "log"),
+                     sfh_prior=sfh_prior_args(cfg), components=comps)
     th = S["theta"].reshape(-1, post.ndim)
     phys = post.physical(th)
     rng = np.random.default_rng(0)

@@ -56,6 +56,40 @@ def truth_sfh(comps, total, rng):
     return m / m.sum() * total
 
 
+def bursty_sfh(comps, total, rng):
+    """A bursty SFH: three single-bin bursts (log age 8.45, 9.15, 9.75; 2-4x
+    the mean SFR of the surrounding background) on a low constant SFR, with
+    the same age-metallicity relation as truth_sfh."""
+    la = np.array([0.5 * (lo + hi) for lo, hi, _ in comps])
+    fe = np.array([f for *_, f in comps])
+    t = 10 ** la / 1e9
+    sfr = np.full(len(comps), 0.2)
+    for c, amp in zip((8.45, 9.15, 9.75), (3.0, 4.0, 2.0)):
+        sfr = sfr + amp * rng.uniform(0.7, 1.4) * (np.abs(la - c) < 0.04)
+    feh_age = -0.4 - 0.12 * t
+    wz = np.exp(-0.5 * ((fe - feh_age) / 0.35) ** 2)
+    dt = np.array([10 ** hi - 10 ** lo for lo, hi, _ in comps])
+    m = sfr * wz * dt * rng.uniform(0.8, 1.25, len(comps))
+    return m / m.sum() * total
+
+
+def sfh_prior_args(a):
+    sp = {}
+    if a.rw_order:
+        sp["order"] = a.rw_order
+        if a.rw_sigma_scale:
+            sp["sigma_scale"] = a.rw_sigma_scale
+        else:
+            sp["sigma"] = a.rw_sigma
+        if a.rw_nu:
+            sp["nu"] = a.rw_nu
+    if a.feh_sigma:
+        sp["feh_sigma"] = a.feh_sigma
+    if a.dirichlet_a:
+        sp["dirichlet_a"] = a.dirichlet_a
+    return sp or None
+
+
 def cmd_run(a):
     import jax
     import jax.numpy as jnp
@@ -69,7 +103,8 @@ def cmd_run(a):
     model, comps, hg = make_model(a)
     tbuild = time.time() - t0
     rng = np.random.default_rng(a.seed)
-    truth = dict(mass=jnp.asarray(truth_sfh(comps, a.total, rng), jnp.float32), dmod=a.dmod, av=a.av,
+    sfh_fn = bursty_sfh if a.sfh == "bursty" else truth_sfh
+    truth = dict(mass=jnp.asarray(sfh_fn(comps, a.total, rng), jnp.float32), dmod=a.dmod, av=a.av,
                  alpha=jnp.array([1.3, 2.3]), fb=a.fb)
     if a.random_nonlin:
         truth.update(dmod=a.dmod + rng.uniform(-0.1, 0.1), av=a.av * rng.uniform(0.5, 1.5),
@@ -89,7 +124,7 @@ def cmd_run(a):
     data = rng.poisson(hmod + a.bkg)
     post = Posterior(model, data, start, bkg=a.bkg, fit=tuple(a.fit), mass_prior=a.mass_prior,
                      lnmass_sigma=a.lnmass_sigma, mass_param=a.mass_param,
-                     soft_stars=a.soft_stars)
+                     soft_stars=a.soft_stars, sfh_prior=sfh_prior_args(a), components=comps)
     tfit0 = time.time()
     if a.fast:
         from popjax.fit import fast_fit
@@ -119,7 +154,7 @@ def cmd_run(a):
         jax.block_until_ready(vg(th_map))
     tgrad = (time.time() - t1) / 5
     # where the truth falls in each marginal
-    th_true = post.to_theta({k: np.asarray(v) for k, v in truth.items()})
+    th_true = post.to_theta({k: np.asarray(v) for k, v in truth.items()})   # sfh_sigma (if free): its start value
     flat = res.theta.reshape(-1, post.ndim)
     qtrue = (flat < th_true[None]).mean(0)
     # SFH summaries: total mass, and mass in coarse age groups (sums over feh)
@@ -134,12 +169,20 @@ def cmd_run(a):
     derived["mean_feh"] = ((ms * feh).sum(1) / ms.sum(1), (tm * feh).sum() / tm.sum())
     dsum = {k: dict(q16_50_84=np.quantile(v, [0.16, 0.5, 0.84]).tolist(), truth=float(t), qtrue=float((v < t).mean()))
             for k, (v, t) in derived.items()}
+    # age-marginal SFH (mass summed over [Fe/H] per age bin): the SFH bias test
+    ages = np.unique(la)
+    am = np.stack([ms[:, la == x].sum(1) for x in ages], 1)
+    at = np.array([tm[la == x].sum() for x in ages])
+    age_sfh = dict(log_age=ages.tolist(), truth=at.tolist(), q16_50_84=np.quantile(am, [0.16, 0.5, 0.84], axis=0).tolist(),
+                   qtrue=(am < at[None]).mean(0).tolist())
+    if "sfh_sigma" in res.samples:
+        dsum["sfh_sigma"] = dict(q16_50_84=np.quantile(res.samples["sfh_sigma"], [0.16, 0.5, 0.84]).tolist(), truth=float("nan"), qtrue=float("nan"))
     d = res.diagnostics
     rec = dict(seed=a.seed, ncomp=len(comps), comps=comps, ndata=int(data.sum()), ndim=post.ndim, names=post.names,
                truth={k: np.asarray(v).tolist() for k, v in truth.items()}, theta_true=th_true.tolist(),
                map=dict(theta=np.asarray(th_map).tolist(), seconds=minfo["seconds"], niter=minfo["niter"]),
                post_q16_50_84=np.quantile(flat, [0.16, 0.5, 0.84], axis=0).tolist(), qtrue=qtrue.tolist(),
-               derived=dsum, build_seconds=tbuild, grad_seconds=tgrad, fit_seconds=tfit, device=str(jax.devices()[0]),
+               derived=dsum, age_sfh=age_sfh, build_seconds=tbuild, grad_seconds=tgrad, fit_seconds=tfit, device=str(jax.devices()[0]),
                diagnostics={k: v for k, v in d.items() if k != "logdensity"},
                config=dict(vars(a)))
     for k in ("dmod", "av", "fb"):
@@ -206,7 +249,7 @@ def cmd_compare(a):
             q = np.array(r["post_q16_50_84"]); q = q.T if q.shape[0] == 3 else q
             tt = np.array(r["theta_true"]); sd = (q[:, 2] - q[:, 0]) / 2
             qt = np.array(r["qtrue"])
-            for k in [x for x in n if not x.startswith(("lnmass", "spmass"))] + ["lnmass"]:
+            for k in [x for x in n if not x.startswith(("lnmass", "spmass", "sfh_"))] + ["lnmass"]:
                 idx = [i for i, x in enumerate(n) if x.startswith(("lnmass", "spmass"))] if k == "lnmass" else [n.index(k)]
                 Z.setdefault(k, []).extend(((q[idx, 1] - tt[idx]) / sd[idx]).tolist())
                 C.setdefault(k, []).extend(((qt[idx] > 0.16) & (qt[idx] < 0.84)).tolist())
@@ -215,9 +258,30 @@ def cmd_compare(a):
             z = np.array(Z[k])
             print(f"  {k:9s} cov68 {np.mean(C[k]):.2f}  z mean {z.mean():+.2f} rms {np.sqrt(np.mean(z ** 2)):.2f}")
         for k in R[0]["derived"]:
+            if k == "sfh_sigma":
+                print(f"  sfh_sigma    posterior median, min/med/max over mocks",
+                      np.round(np.percentile([r["derived"][k]["q16_50_84"][1] for r in R], [0, 50, 100]), 3).tolist())
+                continue
             q = np.array([r["derived"][k]["qtrue"] for r in R])
             fe = [(r["derived"][k]["q16_50_84"][1] - r["derived"][k]["truth"]) / abs(r["derived"][k]["truth"]) for r in R]
             print(f"  {k:12s} cov68 {((q > 0.16) & (q < 0.84)).mean():.2f}  frac err median {np.median(fe):+.3f} rms {np.sqrt(np.mean(np.square(fe))):.3f}")
+        if "age_sfh" in R[0]:
+            la = np.array(R[0]["age_sfh"]["log_age"])
+            # ln(posterior median / truth) of the mass per age bin (summed over [Fe/H])
+            lr = np.array([np.log(np.array(r["age_sfh"]["q16_50_84"])[1] / np.array(r["age_sfh"]["truth"])) for r in R])
+            qa = np.array([r["age_sfh"]["qtrue"] for r in R])
+            za = []
+            for r in R:
+                q3 = np.array(r["age_sfh"]["q16_50_84"]); t = np.array(r["age_sfh"]["truth"])
+                za.append((np.log(q3[1]) - np.log(t)) / (0.5 * (np.log(q3[2]) - np.log(q3[0]))))
+            za = np.array(za)
+            bias = lr.mean(0)
+            print(f"  age SFH: ln(med/truth) bias per bin, rms over bins {np.sqrt(np.mean(bias ** 2)):.3f}, max |bias| {np.abs(bias).max():.3f} "
+                  f"at log age {la[np.argmax(np.abs(bias))]:.2f}; scatter rms {np.sqrt(np.mean(lr ** 2)):.3f}; cov68 {((qa > 0.16) & (qa < 0.84)).mean():.2f}; z rms {np.sqrt(np.mean(za ** 2)):.2f}")
+            print("    bias per bin:", " ".join(f"{x:.2f}:{b:+.2f}" for x, b in zip(la, bias)))
+        fo = [r["diagnostics"].get("fast", {}).get("ok") for r in R]
+        if fo[0] is not None:
+            print(f"  fast ok {sum(map(bool, fo))}/{len(fo)}" + ("" if all(fo) else f"  (not ok: {[r['seed'] for r, o in zip(R, fo) if not o]})"))
         dg = [r["diagnostics"] for r in R]
         stats = dict(rhat_max=[x["rhat_max"] for x in dg], ess_min=[x["ess_min"] for x in dg],
                      divergences=[x["divergences"] for x in dg], leapfrogs=[x["mean_leapfrogs"] for x in dg],
@@ -257,8 +321,14 @@ def main():
     ap.add_argument("--mass-param", default="log", choices=["log", "softplus"])
     ap.add_argument("--soft-stars", type=float, default=1.0, help="softplus scale: mass giving this many expected stars")
     ap.add_argument("--lnmass-sigma", type=float, default=3.0, help="width of the ln mass-fraction prior")
-    ap.add_argument("--sfh", default="realistic", choices=["realistic", "prior"],
-                    help="mock SFH: bursts + AMR, or drawn from the fit's own mass prior")
+    ap.add_argument("--sfh", default="realistic", choices=["realistic", "prior", "bursty"],
+                    help="mock SFH: two broad bursts + AMR, drawn from the fit's own mass prior, or three single-bin bursts + AMR")
+    ap.add_argument("--rw-order", type=int, default=0, help="random-walk SFH prior of this order (0 = none)")
+    ap.add_argument("--rw-sigma", type=float, default=1.0, help="fixed random-walk step width in ln SFR")
+    ap.add_argument("--rw-sigma-scale", type=float, default=0.0, help="sample the step width: half-normal scale (0 = fixed)")
+    ap.add_argument("--rw-nu", type=float, default=0.0, help="Student-t random-walk steps with this nu (0 = Gaussian)")
+    ap.add_argument("--feh-sigma", type=float, default=0.0, help="Gaussian step in ln SFR across neighbouring [Fe/H] (0 = none)")
+    ap.add_argument("--dirichlet-a", type=float, default=0.0, help="Dirichlet(a) prior on the fractions instead of the ln-normal (0 = off)")
     ap.add_argument("--nsub", type=int, default=4)
     ap.add_argument("--nq", type=int, default=10)
     ap.add_argument("--step", type=float, default=0.02)

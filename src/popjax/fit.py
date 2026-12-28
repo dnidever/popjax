@@ -76,10 +76,31 @@ class Posterior:
     fit     which non-linear parameters are free (masses always are)
     priors  dict name -> (mu, sigma) Gaussian priors; for alpha, arrays.
             None = flat (on the physical value).
+    sfh_prior  optional extra prior on the SFH (opt-in; default None keeps the
+            ln-fraction prior alone).  A dict with any of
+              order       1 or 2: random walk of that order on ln SFR
+                          (ln mass - ln linear age width) along log age,
+                          separately for each [Fe/H]
+              sigma       its step width, fixed (default 1.0); or
+              sigma_scale sample sigma instead, half-normal prior of this
+                          scale (theta gains "sfh_lnsigma")
+              nu          Student-t steps with nu degrees of freedom instead
+                          of Gaussian (heavy tails let bursts through)
+              feh_sigma   also a Gaussian step of this width in ln SFR
+                          between neighbouring [Fe/H] at the same age
+              dirichlet_a replace the Gaussian ln-fraction prior with
+                          Dirichlet(a) on the fractions: ln p = a sum ln f.
+                          a < 1 lets boxes be effectively empty.
+    components  list of (log age lo, log age hi, [Fe/H]) per SFH mass, needed
+            for the random walk (CMDModel's ``components``).  Masses past the
+            end of the list, or whose entry is None / non-numeric, are
+            templates (e.g. a foreground): no random-walk terms, only the
+            fraction (or Dirichlet) prior shared by all masses.
     """
 
     def __init__(self, model, data, start, fit=NONLIN, bkg=0.0, priors=None,
-                 lnmass_sigma=3.0, mass_prior="fraction", mass_param="log", soft_stars=1.0, dtype=jnp.float32):
+                 lnmass_sigma=3.0, mass_prior="fraction", mass_param="log", soft_stars=1.0,
+                 sfh_prior=None, components=None, dtype=jnp.float32):
         self.model = model
         self.data = jnp.asarray(data, dtype)
         self.bkg = jnp.asarray(bkg, dtype)
@@ -103,6 +124,7 @@ class Posterior:
         # softplus mass scale: the mass giving ``soft_stars`` expected stars in the Hess grid
         nstar = float(jnp.sum(self.data)) / self.ncomp                    # stars per box at lnm0
         self.lna = self.lnm0 + np.log(soft_stars / max(nstar, 1e-30))
+        self._setup_sfh_prior(sfh_prior, components)
         # layout of theta
         sizes = dict(dmod=1, av=1, alpha=self.nalpha, fb=1)
         mn = "lnmass" if self.mass_param == "log" else "spmass"
@@ -112,7 +134,70 @@ class Posterior:
             self.slices[f] = slice(i, i + sizes[f])
             self.names += [f] if sizes[f] == 1 else [f"{f}[{j}]" for j in range(sizes[f])]
             i += sizes[f]
+        if self.sfh_free_sigma:
+            self.slices["sfh_sigma"] = slice(i, i + 1)
+            self.names.append("sfh_lnsigma")
+            i += 1
         self.ndim = i
+
+    def _setup_sfh_prior(self, sfh_prior, components):
+        sp = dict(sfh_prior or {})
+        unknown = set(sp) - {"order", "sigma", "sigma_scale", "nu", "feh_sigma", "dirichlet_a"}
+        if unknown:
+            raise ValueError(f"unknown sfh_prior keys {sorted(unknown)}")
+        self.sfh_prior = sp
+        self.sfh_free_sigma = sp.get("sigma_scale") is not None
+        if self.sfh_free_sigma and sp.get("nu") is not None:
+            import warnings
+            warnings.warn("sfh_prior: Student-t steps with a sampled sigma can collapse sigma to 0 (a funnel: "
+                          "seen with nu=1 on every mock); prefer a fixed sigma with nu", stacklevel=3)
+        self.dirichlet_a = sp.get("dirichlet_a")
+        self._rw_D = self._feh_D = None
+        if sp.get("order") is None and sp.get("feh_sigma") is None:
+            if self.sfh_free_sigma:
+                raise ValueError("sigma_scale needs a random walk (order)")
+            return
+        if components is None or len(components) > self.ncomp:
+            raise ValueError("the random-walk SFH prior needs components=(lo, hi, feh) for the SFH masses")
+        # masses past len(components), or with a non-numeric / None entry, are templates
+        # (e.g. a foreground): they get no random-walk terms
+        def num(c):
+            try:
+                return c is not None and all(np.isfinite(float(x)) for x in c[:3])
+            except (TypeError, ValueError):
+                return False
+        comps = list(components) + [None] * (self.ncomp - len(components))
+        sfh = np.array([num(c) for c in comps])
+        lo = np.array([float(c[0]) if ok else np.nan for c, ok in zip(comps, sfh)])
+        hi = np.array([float(c[1]) if ok else np.nan for c, ok in zip(comps, sfh)])
+        fe = np.array([float(c[2]) if ok else np.nan for c, ok in zip(comps, sfh)])
+        self.ln_dt = jnp.asarray(np.where(sfh, np.log(np.where(sfh, 10 ** hi - 10 ** lo, 1.0)), 0.0), self.data.dtype)
+        rows = []
+        order = sp.get("order")
+        if order is not None:
+            if order not in (1, 2):
+                raise ValueError("sfh_prior order must be 1 or 2")
+            coef = [-1.0, 1.0] if order == 1 else [1.0, -2.0, 1.0]
+            for f in np.unique(fe[sfh]):
+                idx = np.where(sfh & (fe == f))[0]
+                idx = idx[np.argsort(lo[idx])]
+                for k in range(len(idx) - order):
+                    r = np.zeros(self.ncomp)
+                    r[idx[k:k + order + 1]] = coef
+                    rows.append(r)
+            self._rw_D = jnp.asarray(np.array(rows), self.data.dtype)
+        if sp.get("feh_sigma") is not None:
+            rows = []
+            for a0 in np.unique(lo[sfh]):
+                idx = np.where(sfh & (lo == a0))[0]
+                idx = idx[np.argsort(fe[idx])]
+                for k in range(len(idx) - 1):
+                    r = np.zeros(self.ncomp)
+                    r[idx[k]], r[idx[k + 1]] = -1.0, 1.0
+                    rows.append(r)
+            self._feh_D = jnp.asarray(np.array(rows), self.data.dtype)
+        if self.sfh_free_sigma:
+            self.start.setdefault("sfh_sigma", jnp.asarray(sp.get("sigma", sp["sigma_scale"]), self.data.dtype))
 
     def with_model(self, model):
         """The same posterior (data, priors, prior centres, layout) with another
@@ -140,6 +225,8 @@ class Posterior:
         for f in self.fit:
             v = np.atleast_1d(np.asarray(params[f], float))
             th.append(v if f in ("dmod", "alpha") else _softplus_inv(v) if f == "av" else _logit(v))
+        if self.sfh_free_sigma:
+            th.append(np.log(np.atleast_1d(np.asarray(params.get("sfh_sigma", self.start["sfh_sigma"]), float))))
         return np.concatenate(th)
 
     def unpack(self, theta):
@@ -167,6 +254,9 @@ class Posterior:
             elif f == "fb":
                 p[f] = jax.nn.sigmoid(u[0])
                 logj = logj + jax.nn.log_sigmoid(u[0]) + jax.nn.log_sigmoid(-u[0])
+            elif f == "sfh_sigma":
+                p[f] = jnp.exp(u[0])
+                logj = logj + u[0]                              # d sigma / d ln sigma
         return p, logj
 
     def physical(self, theta):
@@ -176,7 +266,7 @@ class Posterior:
         flat = th.reshape(-1, self.ndim)
         out = f(flat)
         return {k: np.asarray(v).reshape(th.shape[:-1] + np.shape(v)[1:]) for k, v in out.items()
-                if k == "mass" or k in self.fit}
+                if k == "mass" or k in self.fit or (k == "sfh_sigma" and self.sfh_free_sigma)}
 
     # ------------------------------------------------------------ densities
     def lnlike(self, params):
@@ -190,16 +280,42 @@ class Posterior:
 
     def lnprior(self, params, theta):
         u = params["lnmass"] if "lnmass" in params else theta[: self.ncomp]
-        if self.mass_prior == "fraction":
+        if self.dirichlet_a is not None:
+            # Dirichlet(a) on the fractions, flat in ln total: ln p = a sum ln f
+            lnf = u - jax.scipy.special.logsumexp(u)
+            lp = self.dirichlet_a * jnp.sum(lnf)
+        elif self.mass_prior == "fraction":
             lnf = u - jax.scipy.special.logsumexp(u)
             lp = -0.5 * jnp.sum(((lnf - self.lnf0) / self.lnmass_sigma) ** 2)
         else:
             lp = -0.5 * jnp.sum(((u - self.lnm0) / self.lnmass_sigma) ** 2)
+        lp = lp + self.lnprior_sfh(params, u)
         for f in self.fit:
             pr = self.priors.get(f)
             if pr is not None:
                 mu, sig = (jnp.asarray(x, theta.dtype) for x in pr)
                 lp = lp - 0.5 * jnp.sum(((jnp.atleast_1d(params[f]) - mu) / sig) ** 2)
+        return lp
+
+    def lnprior_sfh(self, params, lnm):
+        """Random-walk smoothness prior on ln SFR (see ``sfh_prior``); 0 if none."""
+        lp = 0.0
+        if self._rw_D is not None:
+            sp = self.sfh_prior
+            s = lnm - self.ln_dt
+            d = self._rw_D @ s
+            if self.sfh_free_sigma:
+                sig = params["sfh_sigma"]
+                lp = lp - 0.5 * (sig / sp["sigma_scale"]) ** 2          # half-normal hyperprior
+            else:
+                sig = sp.get("sigma", 1.0)
+            r2 = (d / sig) ** 2
+            nu = sp.get("nu")
+            lp = lp + (-0.5 * jnp.sum(r2) if nu is None else -0.5 * (nu + 1.0) * jnp.sum(jnp.log1p(r2 / nu)))
+            lp = lp - d.shape[0] * jnp.log(sig)                           # normalisation (matters if sigma is free)
+        if self._feh_D is not None:
+            d = self._feh_D @ (lnm - self.ln_dt)
+            lp = lp - 0.5 * jnp.sum((d / self.sfh_prior["feh_sigma"]) ** 2)
         return lp
 
     def canonical(self, theta):
@@ -694,7 +810,8 @@ def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, se
     p = dict(post.start)
     p["mass"] = em_masses(post, p)
     theta = jnp.asarray(post.to_theta(p), post.data.dtype)
-    nl = slice(post.ncomp, post.ndim)
+    nl = slice(post.ncomp, post.ndim)                  # all non-mass parameters (incl. SFH hyperparameters)
+    nlm = slice(post.ncomp, post.ncomp + sum(post.slices[f].stop - post.slices[f].start for f in post.fit))   # model ones
     rounds = []
 
     h0 = dict(BasisExpansion.H_DEFAULT, **(h or {}))
@@ -722,7 +839,7 @@ def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, se
         x_old, x_new = sur._x(post.unpack(theta)[0]), sur._x(post.unpack(th_new)[0])
         hvec = np.array([h0[f] * hs for f, _ in sur.keys])
         _, cov, _ = laplace(ps, th_new)
-        dz0 = np.abs(np.asarray(th_new - theta))[nl] / np.sqrt(np.diag(cov))[nl]
+        dz0 = np.abs(np.asarray(th_new - theta))[nlm] / np.sqrt(np.diag(cov))[nlm]
         rx = np.abs(np.asarray(x_new - x_old)) / (trust * hvec)
         ratio = float(np.max(np.minimum(rx, dz0 / tr)))
         clipped = ratio > 1.0
