@@ -21,12 +21,15 @@ class ToyModel:
 
     def basis(self, p):
         dm, av = p["dmod"], p["av"]
+        zp = jnp.asarray(p.get("zp", jnp.zeros(2)))
+        cs = 6.0 * (zp[0] - zp[1])               # zero points: colour shift (x only) ...
+        dm = dm + zp[1]                          # ... and the red band moves like distance
         amp = jnp.exp(0.3 * (p["alpha"][1] - 2.3) + 0.5 * (p["fb"] - 0.3))
 
         def one(cx, cy):
-            g = jnp.exp(-0.5 * (((self.x - cx - 4 * av) / 2.0) ** 2 + ((self.y - cy - 5 * (dm - 18.5) - 3 * av) / 2.5) ** 2))
+            g = jnp.exp(-0.5 * (((self.x - cx - 4 * av - cs) / 2.0) ** 2 + ((self.y - cy - 5 * (dm - 18.5) - 3 * av) / 2.5) ** 2))
             # a second, fainter blob whose relative weight depends on fb (binary sequence-like)
-            g2 = jnp.exp(-0.5 * (((self.x - cx - 4 * av - 3) / 2.0) ** 2 + ((self.y - cy - 5 * (dm - 18.5) - 3 * av - 2) / 2.5) ** 2))
+            g2 = jnp.exp(-0.5 * (((self.x - cx - 4 * av - cs - 3) / 2.0) ** 2 + ((self.y - cy - 5 * (dm - 18.5) - 3 * av - 2) / 2.5) ** 2))
             return amp * (g + p["fb"] * g2) / 100.0
 
         return jax.vmap(one)(self.cx, self.cy)
@@ -153,7 +156,7 @@ def test_vmap_chains_run():
 def test_fast_fit_recovers_truth():
     m, d = _data()
     post = Posterior(m, d, START, bkg=0.05)
-    res, info = fast_fit(post, nchains=4, nwarmup=300, ndraws=400, ncheck=50, verbose=False)
+    res, info = fast_fit(post, nchains=4, nwarmup=300, ndraws=600, ncheck=50, verbose=False)
     chk = res.diagnostics["surrogate"]
     assert chk["ess_frac"] > 0.7
     assert info["rounds"][-1]["dz_max"] < 0.2
@@ -262,3 +265,42 @@ def test_random_walk_skips_templates():
         assert v == pytest.approx(ref)
     s = _lnsfr(post, th)
     assert ref == pytest.approx(-0.5 * ((s[1] - s[0]) / 0.7) ** 2 - np.log(0.7), rel=1e-4)
+
+
+def test_zero_point_fit():
+    m = ToyModel()
+    truth = dict(TRUE, zp=jnp.array([0.03, 0.0]))
+    d = np.random.default_rng(3).poisson(np.asarray(m.hess(truth)) + 0.05)
+    start = dict(START, zp=jnp.zeros(2))
+    post = Posterior(m, d, start, bkg=0.05, fit=("dmod", "av", "alpha", "fb", "zp"), zp_free=(0,))
+    assert post.names[-1] == "zp[0]" and post.ndim == 3 + 6
+    th = jnp.asarray(post.to_theta(truth))
+    p, _ = post.unpack(th)
+    np.testing.assert_allclose(np.asarray(p["zp"]), [0.03, 0.0], atol=1e-7)
+    # default prior N(0, 0.05) on the free band only
+    pz = post.lnprior(p, th) - post.lnprior(dict(p, zp=jnp.zeros(2)), th)
+    assert float(pz) == pytest.approx(-0.5 * (0.03 / 0.05) ** 2, rel=1e-4)
+    with pytest.raises(ValueError):
+        Posterior(m, d, START, fit=("dmod", "zp"))                    # no start["zp"]
+    res, info = fast_fit(post, nchains=4, nwarmup=300, ndraws=500, ncheck=50, verbose=False)
+    assert res.diagnostics["surrogate"]["ess_frac"] > 0.5
+    flat = res.theta.reshape(-1, post.ndim)
+    z = (flat.mean(0) - np.asarray(th)) / flat.std(0)
+    assert np.all(np.abs(z) < 4), z
+    assert res.samples["zp"].shape[-1] == 2
+
+
+def test_fixed_zero_point_passes_to_surrogate():
+    m = ToyModel()
+    truth = dict(TRUE, zp=jnp.array([0.05, 0.0]))
+    d = np.random.default_rng(4).poisson(np.asarray(m.hess(truth)) + 0.05)
+    post = Posterior(m, d, dict(START, zp=jnp.array([0.05, 0.0])), bkg=0.05)     # zp fixed, not fitted
+    assert "zp" not in post.fit
+    p, _ = post.unpack(jnp.asarray(post.to_theta(truth)))
+    np.testing.assert_allclose(np.asarray(p["zp"]), [0.05, 0.0])
+    sur = BasisExpansion(m, p, post.fit)
+    np.testing.assert_allclose(np.asarray(sur.hess(p)), np.asarray(m.hess(p)), rtol=1e-4, atol=1e-5)
+    res, info = fast_fit(post, nchains=4, nwarmup=300, ndraws=500, ncheck=50, verbose=False)
+    flat = res.theta.reshape(-1, post.ndim)
+    z = (flat.mean(0) - post.to_theta(truth)) / flat.std(0)
+    assert np.all(np.abs(z) < 4), z

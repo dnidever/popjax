@@ -52,7 +52,8 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
-NONLIN = ("dmod", "av", "alpha", "fb")
+NONLIN = ("dmod", "av", "alpha", "fb", "zp")     # every non-linear parameter the fitter knows
+FIT_DEFAULT = ("dmod", "av", "alpha", "fb")       # fitted by default (zp only on request)
 
 
 def _softplus_inv(y):
@@ -73,7 +74,12 @@ class Posterior:
     start   dict of starting / fixed values for dmod, av, alpha, fb and
             optionally mass (ncomp,).  Parameters not in ``fit`` are held
             fixed at these values.
-    fit     which non-linear parameters are free (masses always are)
+    fit     which non-linear parameters are free (masses always are); add
+            "zp" to fit photometric zero points (needs start["zp"], one per
+            band in the model's band order, (blue, red) for CMDModel)
+    zp_free indices of the bands whose zero point is free (default all);
+            e.g. (0,) frees the blue band only, since dmod already shifts
+            both.  Default prior N(0, 0.05 mag) per free band.
     priors  dict name -> (mu, sigma) Gaussian priors; for alpha, arrays.
             None = flat (on the physical value).
     sfh_prior  optional extra prior on the SFH (opt-in; default None keeps the
@@ -98,16 +104,23 @@ class Posterior:
             fraction (or Dirichlet) prior shared by all masses.
     """
 
-    def __init__(self, model, data, start, fit=NONLIN, bkg=0.0, priors=None,
+    def __init__(self, model, data, start, fit=FIT_DEFAULT, bkg=0.0, priors=None,
                  lnmass_sigma=3.0, mass_prior="fraction", mass_param="log", soft_stars=1.0,
-                 sfh_prior=None, components=None, dtype=jnp.float32):
+                 sfh_prior=None, components=None, zp_free=None, dtype=jnp.float32):
         self.model = model
         self.data = jnp.asarray(data, dtype)
         self.bkg = jnp.asarray(bkg, dtype)
         self.fit = tuple(f for f in NONLIN if f in fit)
         self.start = {k: jnp.asarray(v, dtype) for k, v in start.items()}
         self.nalpha = int(np.size(start["alpha"]))
-        pri = dict(alpha=(np.array([1.3, 2.3, 2.3][: self.nalpha]), np.array([0.3, 0.5, 0.5][: self.nalpha])))
+        if "zp" in self.fit and "zp" not in self.start:
+            raise ValueError('fitting "zp" needs start["zp"] (one value per band)')
+        nb = int(np.size(self.start["zp"])) if "zp" in self.start else 0
+        self.zp_free = np.asarray(range(nb) if zp_free is None else zp_free, int)
+        if "zp" in self.start:
+            self.start["zp"] = jnp.atleast_1d(self.start["zp"])
+        pri = dict(alpha=(np.array([1.3, 2.3, 2.3][: self.nalpha]), np.array([0.3, 0.5, 0.5][: self.nalpha])),
+                   zp=(np.zeros(len(self.zp_free)), np.full(len(self.zp_free), 0.05)))
         pri.update(priors or {})
         self.priors = pri
         self.lnmass_sigma = lnmass_sigma
@@ -126,13 +139,14 @@ class Posterior:
         self.lna = self.lnm0 + np.log(soft_stars / max(nstar, 1e-30))
         self._setup_sfh_prior(sfh_prior, components)
         # layout of theta
-        sizes = dict(dmod=1, av=1, alpha=self.nalpha, fb=1)
+        sizes = dict(dmod=1, av=1, alpha=self.nalpha, fb=1, zp=len(self.zp_free))
         mn = "lnmass" if self.mass_param == "log" else "spmass"
         self.names = [f"{mn}[{k}]" for k in range(self.ncomp)]
         self.slices, i = {}, self.ncomp
         for f in self.fit:
             self.slices[f] = slice(i, i + sizes[f])
-            self.names += [f] if sizes[f] == 1 else [f"{f}[{j}]" for j in range(sizes[f])]
+            jj = self.zp_free if f == "zp" else range(sizes[f])
+            self.names += [f] if f in ("dmod", "av", "fb") else [f"{f}[{j}]" for j in jj]
             i += sizes[f]
         if self.sfh_free_sigma:
             self.slices["sfh_sigma"] = slice(i, i + 1)
@@ -224,7 +238,9 @@ class Posterior:
             th = [_softplus_inv(m / np.exp(np.asarray(self.lna, float)))]
         for f in self.fit:
             v = np.atleast_1d(np.asarray(params[f], float))
-            th.append(v if f in ("dmod", "alpha") else _softplus_inv(v) if f == "av" else _logit(v))
+            if f == "zp":
+                v = v[self.zp_free]
+            th.append(v if f in ("dmod", "alpha", "zp") else _softplus_inv(v) if f == "av" else _logit(v))
         if self.sfh_free_sigma:
             th.append(np.log(np.atleast_1d(np.asarray(params.get("sfh_sigma", self.start["sfh_sigma"]), float))))
         return np.concatenate(th)
@@ -248,6 +264,8 @@ class Posterior:
                 p[f] = u[0]
             elif f == "alpha":
                 p[f] = u
+            elif f == "zp":
+                p[f] = self.start["zp"].astype(u.dtype).at[self.zp_free].set(u)
             elif f == "av":
                 p[f] = jax.nn.softplus(u[0])
                 logj = logj + jax.nn.log_sigmoid(u[0])          # d softplus / du = sigmoid
@@ -294,7 +312,9 @@ class Posterior:
             pr = self.priors.get(f)
             if pr is not None:
                 mu, sig = (jnp.asarray(x, theta.dtype) for x in pr)
-                lp = lp - 0.5 * jnp.sum(((jnp.atleast_1d(params[f]) - mu) / sig) ** 2)
+                v = jnp.atleast_1d(params[f])
+                v = v[self.zp_free] if f == "zp" else v
+                lp = lp - 0.5 * jnp.sum(((v - mu) / sig) ** 2)
         return lp
 
     def lnprior_sfh(self, params, lnm):
@@ -654,11 +674,11 @@ class BasisExpansion:
 
     Drop-in for CMDModel in Posterior (``post.with_model(BasisExpansion(...))``).
     """
-    H_DEFAULT = dict(dmod=0.01, av=0.01, alpha=0.03, fb=0.03)
+    H_DEFAULT = dict(dmod=0.01, av=0.01, alpha=0.03, fb=0.03, zp=0.01)
     smooth = True                 # exact autodiff Hessians are meaningful (see curvature())
 
-    def __init__(self, model, params0, fit=NONLIN, h=None, second_order=NONLIN, method="fd", trim=True,
-                 dtype=jnp.float32):
+    def __init__(self, model, params0, fit=FIT_DEFAULT, h=None, second_order=NONLIN, method="fd", trim=True,
+                 zp_free=None, dtype=jnp.float32):
         t0 = time.time()
         self.fit = tuple(f for f in NONLIN if f in fit)
         self.p0 = {k: jnp.asarray(v, dtype) for k, v in params0.items() if k != "mass"}
@@ -666,7 +686,10 @@ class BasisExpansion:
         self.keys = []
         for f in self.fit:
             n = int(np.size(self.p0[f]))
-            self.keys += [(f, j) for j in range(n)] if f == "alpha" else [(f, None)]
+            if f == "zp":
+                self.keys += [(f, int(j)) for j in (range(n) if zp_free is None else zp_free)]
+            else:
+                self.keys += [(f, j) for j in range(n)] if f == "alpha" else [(f, None)]
         n = len(self.keys)
         self.x0 = self._x(self.p0)
         so = [i for i, (f, _) in enumerate(self.keys) if f in second_order]
@@ -818,7 +841,8 @@ def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, se
 
     def expand(th, so=second_order, hscale=1.0):
         pn, _ = post.unpack(th)
-        sur = BasisExpansion(post.model, pn, post.fit, h={k: v * hscale for k, v in h0.items()}, second_order=so)
+        sur = BasisExpansion(post.model, pn, post.fit, h={k: v * hscale for k, v in h0.items()}, second_order=so,
+                             zp_free=post.zp_free)
         return sur, post.with_model(sur)
 
     last, sticky, tr = np.inf, False, trust

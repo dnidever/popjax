@@ -112,6 +112,12 @@ def cmd_run(a):
                      fb=rng.uniform(0.2, 0.5))
     start = dict(dmod=float(truth["dmod"]) + 0.05, av=max(float(truth["av"]) - 0.05, 0.02),
                  alpha=jnp.array([1.3, 2.3]), fb=0.3)
+    if a.zp_sigma or "zp" in a.fit:
+        # per-band zero points: truth drawn N(0, zp_sigma) in the free bands, 0 elsewhere
+        zt = np.zeros(2)
+        zt[a.zp_free] = a.zp_sigma * rng.normal(size=len(a.zp_free))
+        truth["zp"] = jnp.asarray(zt, jnp.float32)
+        start["zp"] = jnp.zeros(2)
     if a.sfh == "prior":
         # SFH drawn from the fit's own mass prior: ln f_k ~ N(ln f0_k, sigma), f0 = equal share of
         # the counts (computed exactly as Posterior does, at the start parameters), total fixed
@@ -122,9 +128,11 @@ def cmd_run(a):
         truth["mass"] = jnp.asarray(a.total * np.exp(lnf - lnf.max()) / np.exp(lnf - lnf.max()).sum(), jnp.float32)
     hmod = np.asarray(jax.jit(model.hess)(truth))
     data = rng.poisson(hmod + a.bkg)
-    post = Posterior(model, data, start, bkg=a.bkg, fit=tuple(a.fit), mass_prior=a.mass_prior,
+    priors = dict(av=(float(truth["av"]), a.av_prior_sigma)) if a.av_prior_sigma else None
+    post = Posterior(model, data, start, bkg=a.bkg, fit=tuple(a.fit), mass_prior=a.mass_prior, priors=priors,
                      lnmass_sigma=a.lnmass_sigma, mass_param=a.mass_param,
-                     soft_stars=a.soft_stars, sfh_prior=sfh_prior_args(a), components=comps)
+                     soft_stars=a.soft_stars, sfh_prior=sfh_prior_args(a), components=comps,
+                     zp_free=a.zp_free)
     tfit0 = time.time()
     if a.fast:
         from popjax.fit import fast_fit
@@ -132,6 +140,7 @@ def cmd_run(a):
                               max_tree_depth=a.max_tree_depth,
                               second_order=() if a.second_order == ["none"] else tuple(a.second_order),
                               ncheck=a.ncheck, dense_mass=a.dense_mass, precondition=a.precondition,
+                              h={k: float(v) for k, v in (x.split("=") for x in a.h)} if a.h else None,
                               target_accept=a.target_accept,
                               pilot=a.pilot)
         th_map = jnp.asarray(finfo["theta_map"], post.data.dtype)
@@ -310,7 +319,10 @@ def main():
     ap.add_argument("--fb", type=float, default=0.3)
     ap.add_argument("--bkg", type=float, default=0.02, help="flat background per Hess bin (counts)")
     ap.add_argument("--random-nonlin", action="store_true", help="draw dmod/av/alpha/fb truth per mock")
-    ap.add_argument("--fit", nargs="+", default=["dmod", "av", "alpha", "fb"])
+    ap.add_argument("--fit", nargs="+", default=["dmod", "av", "alpha", "fb"], help="add zp to fit zero points")
+    ap.add_argument("--zp-free", type=int, nargs="+", default=[0], help="bands with a free zero point (0 = blue)")
+    ap.add_argument("--av-prior-sigma", type=float, default=0.0, help="Gaussian A_V prior of this width around the truth (an external reddening map; 0 = flat)")
+    ap.add_argument("--zp-sigma", type=float, default=0.0, help="mock zero-point offsets ~ N(0, this) in the free bands")
     ap.add_argument("--nchains", type=int, default=4)
     ap.add_argument("--nwarmup", type=int, default=500)
     ap.add_argument("--ndraws", type=int, default=500)
@@ -335,6 +347,7 @@ def main():
     ap.add_argument("--fast", action="store_true", help="fit with the BasisExpansion surrogate (popjax.fit.fast_fit)")
     ap.add_argument("--second-order", nargs="+", default=["dmod", "av", "alpha", "fb"],
                     help="parameters with second-order terms in the surrogate ('none' = linear)")
+    ap.add_argument("--h", nargs="+", default=[], help="surrogate steps, e.g. zp=0.02 dmod=0.01")
     ap.add_argument("--ncheck", type=int, default=100, help="draws checked against the exact model")
     ap.add_argument("--target-accept", type=float, default=0.9)
     ap.add_argument("--precondition", default="laplace", choices=["laplace", "pilot"])

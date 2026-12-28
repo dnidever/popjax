@@ -498,6 +498,63 @@ wall time is the 8 surrogate builds (~50 s each) and the 420 s exact check.
 Both need work before production fits of real fields: the loop's
 convergence on mismatched real data, and a cheaper check.
 
+## Photometric zero points (`zp`, 2026-12-28)
+
+`CMDModel` takes an optional `params["zp"]`, a per-band magnitude offset
+added to every model magnitude (band order (blue, red)). The fitter can fit
+it as a nonlinear parameter. It is off by default:
+
+```python
+start = dict(dmod=18.5, av=0.2, alpha=jnp.array([1.3, 2.3]), fb=0.3, zp=jnp.zeros(2))
+post = Posterior(model, data, start, fit=("dmod", "av", "alpha", "fb", "zp"), zp_free=(0,))
+res, info = fast_fit(post)          # surrogate includes zp (h = 0.01 mag)
+```
+
+* `zp_free` picks the free bands. Only the blue one (g) is usually enough:
+  dmod already moves both bands together, so a free red zero point is nearly
+  degenerate with distance.
+* The default prior is N(0, 0.05 mag) per free band (`priors=dict(zp=(mu, sigma))`
+  to change it).
+* Reason: in SMASH Field 55 the data RGB is bluer than MIST/DECam predict,
+  and without a colour offset the fit absorbs it in [Fe/H] and distance
+  (docs/smash_field55.md).
+
+**Status: a free zp does not work with the fast fitter yet; a fixed zp does.**
+On 20 realistic mocks with g offsets ~ N(0, 0.03 mag), fitting `zp[0]`:
+
+| run | fits `ok` | exact-check ESS fraction (median) | dmod / A_V / zp[0] z rms |
+|---|---|---|---|
+| zp free, h = 0.01 (default) | 6/20 | 0.54 | 6.2 / 5.0 / 8.0 |
+| + A_V prior N(truth, 0.03) | 7/20 | 0.51 | 4.4 / 4.5 / 5.2 |
+| zp step 0.02, 0.04 (6 mocks) | 0/6, 0/6 | 0.26, 0.15 | |
+| zp step 0.003 (+ dmod, A_V 0.004) (6 mocks) | 1/6, 1/6 | 0.30, 0.29 | |
+| control: A_V prior, no zp | 20/20 | 0.92 | 0.93 / 1.18 / – |
+
+Why: dmod, A_V and the g zero point all shift the CMD in the same two
+dimensions (a g and an i offset). A_V differs only through the weak colour
+dependence of the extinction coefficients. In mock 1 the conditional sd of
+zp[0] is ~0.0003 mag (ln L falls by 46 for 0.0025 mag) and its marginal sd
+is ~0.0025 mag: a ridge with correlation ~0.99. Along each axis on its own the
+quadratic surrogate matches the exact ln L to ≲ 1 within ±0.005 mag
+(scan in the commit log). Along the ridge, the large first-order terms
+cancel and the expansion's errors dominate. The outer MAP loop then wanders,
+and the exact-model check rejects the draws (`ok = False`, as designed).
+Neither the step size nor an external A_V prior of 0.03 fixes this: the data
+already constrain A_V more tightly than that.
+
+What works now:
+* a **fixed** zp (in `start`, not in `fit`) passes to the exact model and to
+  the surrogate (tested). A profile over a few g offsets (e.g. −0.06 to +0.02
+  in 0.02 steps, comparing ln L at the MAP) gives the zero point without
+  sampling the ridge;
+* the exact `map_fit` + `nuts` with zp free should be correct, but it is not
+  tested on mocks (it needs GPUs at ~40 min per fit).
+
+A proper fix would expand the surrogate in coordinates aligned with the
+ridge (the eigenvectors of the Laplace covariance), with steps matched to
+the conditional widths, or use a higher-order or locally refreshed
+surrogate. Not done.
+
 ## Compute used (Tempest, `unsafe` partition)
 
 | run | GPU-hours | CPU core-hours |
@@ -509,7 +566,8 @@ convergence on mismatched real data, and a cheaper check.
 | fast-fitter development (dev fits, geometry, speed benchmarks, tests) | 0.1 | ~45 |
 | fast fits: 3 × 20 mocks, twice (before and after the robustness fixes) | | ~270 |
 | SFH-prior tests: 19 runs × 20 mocks, 120 extra seeds, SMASH Field 55 with rw1free, tests | | 532 |
-| **total** | **51.4** | **~850** |
+| zero-point tests (zp mocks, step and A_V-prior variants, scan, tests) | | 230 |
+| **total** | **51.4** | **~1080** |
 
 GPU jobs used 8 CPU cores each as well (8 × the GPU-hours in core-hours).
 
