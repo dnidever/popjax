@@ -56,15 +56,27 @@ PLR/bin ≈ 17 (the mocks give ~1). The residuals have three clear structures:
 
 1. **The faint main sequence (i > 22).** Big positive/negative lobes either
    side of the MS. The completeness or error model at the faint end is wrong
-   (crowding? the error-based i50?). A fit cut at i < 22.5 is running to
-   measure how much this matters (`work_smash/bright225`).
+   (crowding? the error-based i50?). Cutting the fit at i < 22.5
+   (`work_smash/bright225`) halves the misfit (PLR/bin 16.7 → 9.1 over 3,671
+   bins) but leaves the lobes at the new faint edge. So it is not only the
+   completeness level; the MS width/colour at the faint end is also off
+   (error scale too small, or unmodelled crowding scatter). With the cut
+   the old turnoffs are less well constrained and the SFH moves older
+   (t50 7.9 Gyr), so the cut is a diagnostic, not a fix. dmod 18.31,
+   A_V 0.31.
 2. **The RGB and red clump colour.** The data RGB is bluer than the model
    RGB (a red/blue dipole along the RGB). The fit offsets it with low [Fe/H]
    and a short distance (18.28 instead of ~18.5 for the LMC). This is the
    familiar MIST RGB colour / DECam bolometric correction systematic. It
    probably needs a colour shift (a free zero point in g−i), or tests
    against a cluster with a known metallicity.
-3. **The foreground template** overpredicts the red (g−i ≈ 2.3,
+3. **The HB is too sharp.** The model has a thin blue-HB line at i ≈ 19,
+   g−i 0–0.6, and horizontal wings beside the red clump that the data don't
+   show. MIST uses one Reimers η, so every star of a given age and [Fe/H]
+   lands at the same HB position. An HB mass-loss spread (a smear in
+   ZAHB mass) is needed before the HB adds information rather than misfit.
+   ![bright-cut residuals](figures/smash/hess_data_model_bright225.png)
+4. **The foreground template** overpredicts the red (g−i ≈ 2.3,
    i ≈ 21–22) part. thestorm's field CMD isn't a pure match to the Milky
    Way foreground in this field. Two possible fixes: split it into bright
    and red parts with separate amplitudes, or use a Galactic model.
@@ -86,8 +98,10 @@ the full-model check (ess_frac 0.86–0.87). The random-walk prior samples
 
 * Find the faint-MS problem (bright-cut fit; artificial-star completeness if
   SMASH has it for this field).
-* Add an optional free colour zero point (and/or per-band offsets) to the
-  model.
+* Fit the colour zero point: `params["zp"]` is in CMDModel (718396c); the
+  NUTS session is adding it to the fitter.
+* HB mass-loss spread (convolve the CHeB segment over a range of ZAHB
+  masses), or mask the HB region for now.
 * A foreground model split into parts, or a TRILEGAL/Besançon template.
 * Then refit, with the random-walk prior, and repeat the comparison with
   thestorm.
