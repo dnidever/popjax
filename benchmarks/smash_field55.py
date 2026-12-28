@@ -1,0 +1,300 @@
+#!/usr/bin/env python
+"""Fit the SMASH Field 55 (LMC periphery) CMD with popjax and compare with thestorm.
+
+Inputs (copies of thestorm's data files):
+  SMASH_Field55_stars.fits.gz   observed catalogue (apparent G, I and errors)
+  CMD_field55.fits.gz           Milky Way foreground model (thestorm's field
+                                CMD; magnitudes are apparent - 18.5)
+
+Model, chosen to match thestorm's Field 55 run (data/default.in) where it can:
+* MIST v1.2 isochrones through core He burning and the early AGB
+  (``mist_v12_eepgrid_hb_d002.npz``), [Fe/H] on MIST's own values;
+* the same 26 age bins as thestorm (0.031-13.9 Gyr);
+* Kroupa IMF and binary fraction 0.5 with q >= 0.1, held fixed (thestorm's
+  mother file: DECam_q01_b05_..._kroupa), or free with --free-imf;
+* distance modulus and A_V free (thestorm fixed mu = 18.5 and applied no
+  reddening);
+* photometric errors from the catalogue (log10 sigma vs magnitude, cubic,
+  like thestorm's errorcoefs) plus a 0.01 mag floor in quadrature;
+* logistic completeness (thestorm's form, alpha = 2.63) with its 50% point
+  where the catalogue error reaches 0.2 mag.  thestorm's own estimate (LF
+  peak = 70% completeness, ``--comp-method lf``) gives g50 = 25.13, which
+  agrees, but i50 = 23.05, 1.2 mag brighter than the error-based 24.27:
+  in i the LF peak is the stellar luminosity function itself, not
+  incompleteness;
+* the foreground as a fixed template with a free amplitude.
+
+Subcommands:
+  fit      build the model, fast_fit (surrogate NUTS), write samples and JSON
+  compare  popjax vs thestorm SFH / AMR figures and a JSON summary
+"""
+
+import argparse
+import json
+import os
+import time
+
+import numpy as np
+
+THESTORM_AGES_GYR = [0.031, 0.08, 0.2, 0.3, 0.45, 0.7, 1.0, 1.3, 1.6, 1.9, 2.2, 2.6, 3.0, 3.5, 4.0, 4.5, 5.0,
+                     5.5, 6.2, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 13.9]
+
+
+def err_poly(mag, err, norder=3):
+    """Cubic fit of log10(err) vs magnitude (median in 0.25-mag bins), as in thestorm.errorcoefs."""
+    from scipy.stats import binned_statistic
+    gd = np.isfinite(mag) & np.isfinite(err) & (err > 0) & (err < 2) & (mag < 50)
+    bins = np.arange(np.min(mag[gd]) + 0.5, np.max(mag[gd]) - 0.5, 0.25)
+    med, edges, _ = binned_statistic(mag[gd], np.log10(err[gd]), statistic="median", bins=bins)
+    x = 0.5 * (edges[1:] + edges[:-1])
+    ok = np.isfinite(med)
+    return np.polyfit(x[ok], med[ok], norder), (x[ok].min(), x[ok].max())
+
+
+def mag50_from_lf(mag, alpha=2.63):
+    """50% completeness magnitude from the LF peak (= 70% completeness), as in thestorm.getcompleteness."""
+    gd = np.isfinite(mag) & (mag > 0) & (mag < 50)
+    bins = np.arange(np.min(mag[gd]) - 1, np.max(mag[gd]) + 1, 0.1)
+    h, e = np.histogram(mag[gd], bins=bins)
+    x = 0.5 * (e[1:] + e[:-1])
+    k = np.exp(-(np.arange(11) - 5) ** 2 / 9.0)
+    sm = np.convolve(h, k / k.sum(), mode="same")
+    m70 = x[np.argmax(sm)]
+    dm = np.arange(-3, 3, 0.001)
+    c = 1 / (1 + np.exp(alpha * dm))
+    return float(m70 - np.interp(0.7, c[::-1], dm[::-1]))
+
+
+def load_obs(fn):
+    from astropy.io import fits
+    d = fits.open(fn)[1].data
+    g, i = np.asarray(d["G"], float), np.asarray(d["I"], float)
+    ge, ie = np.asarray(d["GERR"], float), np.asarray(d["IERR"], float)
+    ok = np.isfinite(g) & np.isfinite(i) & (g < 50) & (i < 50)
+    return dict(g=g[ok], i=i[ok], gerr=ge[ok], ierr=ie[ok], ebv=np.asarray(d["EBV"], float)[ok])
+
+
+def setup(a):
+    import jax.numpy as jnp
+    from astropy.io import fits
+    from popjax.bc import BCTable
+    from popjax.hess import HessGrid, Response
+    from popjax.isogrid import EEPGrid
+    from popjax.model import CMDModel
+
+    obs = load_obs(a.obs)
+    cg, rg = err_poly(obs["g"], obs["gerr"])
+    ci, ri = err_poly(obs["i"], obs["ierr"])
+    floor = a.err_floor
+
+    def mk_sigma(c, r):
+        def f(m):
+            m = np.clip(np.asarray(m, float), r[0], r[1] + 1.0)      # flat beyond the fitted range at the bright end
+            return np.sqrt((10 ** np.polyval(c, m)) ** 2 + floor ** 2)
+        return f
+
+    if a.comp_method == "lf":       # thestorm's getcompleteness (LF peak = 70%)
+        g50, i50 = mag50_from_lf(obs["g"]), mag50_from_lf(obs["i"])
+    else:                           # magnitude where the catalogue error reaches comp_err (default 0.2 mag, ~5 sigma)
+        mm = np.arange(18, 28, 0.001)
+        g50 = float(mm[np.argmin(np.abs(10 ** np.polyval(cg, mm) - a.comp_err))])
+        i50 = float(mm[np.argmin(np.abs(10 ** np.polyval(ci, mm) - a.comp_err))])
+    comp = lambda m50: (lambda m: 1.0 / (1.0 + np.exp(a.comp_alpha * (np.asarray(m) - m50))))
+    hg = HessGrid(color_range=tuple(a.color_range), dcolor=a.dcolor, mag_range=tuple(a.mag_range), dmag=a.dmag,
+                  blue="DECam_g", red="DECam_i", step=a.step, pad=1.0)
+    R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50))
+    data = np.asarray(hg.bin_data(obs["g"], obs["i"]))
+    # foreground template (thestorm's field CMD: absolute = apparent - 18.5)
+    f = fits.open(a.field)[1].data
+    fg, fi = np.asarray(f["G"], float) + 18.5, np.asarray(f["I"], float) + 18.5
+    T = CMDModel.template_from_points(R, fg, fi)
+    edges = np.log10(np.array(THESTORM_AGES_GYR) * 1e9)
+    comps = [(float(lo), float(hi), float(fe)) for fe in a.fehs for lo, hi in zip(edges[:-1], edges[1:])]
+    grid = EEPGrid.load(a.grid)
+    bct = BCTable.load(a.bc)
+    t0 = time.time()
+    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=0.1, templates=T[None])
+    info = dict(nstars=int(len(obs["g"])), nstars_in_hess=float(data.sum()), g50=g50, i50=i50,
+                err_coef_g=cg.tolist(), err_coef_i=ci.tolist(), err_floor=floor, field_stars=int(len(fg)),
+                field_in_hess=float(T.sum()), ebv_median=float(np.median(obs["ebv"])), build_seconds=time.time() - t0,
+                hess_shape=list(data.shape), fine_grid=[hg.na, hg.nb], ncomp=len(comps))
+    return model, data, comps, hg, info
+
+
+def cmd_fit(a):
+    import jax
+    import jax.numpy as jnp
+    from popjax.fit import Posterior, fast_fit
+
+    os.makedirs(a.outdir, exist_ok=True)
+    out = os.path.join(a.outdir, "fit.json")
+    if os.path.exists(out) and not a.force:
+        print("exists", out)
+        return
+    model, data, comps, hg, info = setup(a)
+    print(json.dumps(info), flush=True)
+    start = dict(dmod=a.dmod, av=a.av, alpha=np.array([1.3, 2.3]), fb=0.5)
+    fit = ("dmod", "av") + (("alpha", "fb") if a.free_imf else ())
+    priors = dict(dmod=(a.dmod, 0.3), av=(a.av, 0.3))
+    if a.free_imf:
+        priors["alpha"] = (np.array([1.3, 2.3]), np.array([0.3, 0.5]))
+    sfh_prior = json.loads(a.sfh_prior) if a.sfh_prior else None
+    post = Posterior(model, data, start, fit=fit, bkg=a.bkg, priors=priors, sfh_prior=sfh_prior,
+                     components=comps + [("field", "field", "field")] if sfh_prior else None)
+    t0 = time.time()
+    res, finfo = fast_fit(post, nchains=a.nchains, nwarmup=a.nwarmup, ndraws=a.ndraws, seed=a.seed)
+    tfit = time.time() - t0
+    th_map = np.asarray(finfo["theta_map"])
+    pm = post.physical(th_map[None])
+    pmap = {k: np.asarray(v[0]) for k, v in pm.items()}
+    pfull = dict(start)
+    pfull.update({k: jnp.asarray(v) for k, v in pmap.items()})
+    hmod = np.asarray(jax.jit(model.hess)(pfull))
+    from popjax.hess import poisson_lr
+    plr = float(poisson_lr(jnp.asarray(hmod + a.bkg), jnp.asarray(data)))
+    ms = res.samples["mass"].reshape(-1, model.nmass)
+    d = res.diagnostics
+    rec = dict(info=info, comps=comps, config=vars(a), fit_seconds=tfit, ok=bool(finfo.get("ok", True)),
+               map={k: np.asarray(v).tolist() for k, v in pmap.items()},
+               post={k: np.quantile(v.reshape(-1, *v.shape[2:]), [0.16, 0.5, 0.84], axis=0).tolist()
+                     for k, v in res.samples.items()},
+               plr_map=plr, nbins_model_gt_half=int((hmod > 0.5).sum()),
+               diagnostics={k: (v if not isinstance(v, np.ndarray) else v.tolist()) for k, v in d.items()
+                            if k != "logdensity" and np.size(v) < 5000})
+    np.savez_compressed(os.path.join(a.outdir, "samples.npz"), mass=ms.astype(np.float32),
+                        **{k: res.samples[k].reshape(-1, *res.samples[k].shape[2:]).astype(np.float32)
+                           for k in res.samples if k != "mass"},
+                        data=data, model_map=hmod.astype(np.float32),
+                        basis_map=np.asarray(jax.jit(model.basis)(pfull)).astype(np.float32),
+                        color_edges=hg.color_edges, mag_edges=hg.mag_edges)
+    with open(out + ".tmp", "w") as fo:
+        json.dump(rec, fo, indent=1, default=float)
+    os.replace(out + ".tmp", out)
+    print(f"fit {tfit:.0f}s ok={rec['ok']} PLR(MAP)={plr:.0f} over {rec['nbins_model_gt_half']} bins",
+          {k: rec["post"][k] for k in rec["post"] if k != "mass"}, flush=True)
+
+
+def read_thestorm(fn):
+    """thestorm_sol_vs_time.out: age_lo age_hi SFR err errS errP Zmean Zsig frac."""
+    t = np.loadtxt(fn)
+    return dict(age_lo=t[:, 0], age_hi=t[:, 1], sfr=t[:, 2], err=t[:, 3], z=t[:, 6], zsig=t[:, 7])
+
+
+def cmd_compare(a):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rec = json.load(open(os.path.join(a.outdir, "fit.json")))
+    s = np.load(os.path.join(a.outdir, "samples.npz"))
+    comps = rec["comps"]
+    ms = s["mass"][:, : len(comps)]
+    lo = np.array([c[0] for c in comps]); hi = np.array([c[1] for c in comps]); fe = np.array([c[2] for c in comps])
+    edges = np.unique(np.concatenate([lo, hi]))
+    nb = len(edges) - 1
+    ib = np.searchsorted(edges, lo)
+    dt = np.diff(10 ** edges)
+    mass_age = np.stack([ms[:, ib == k].sum(1) for k in range(nb)], 1)          # (ndraw, nb)
+    sfr = mass_age / dt[None]                                                   # Msun / yr
+    with np.errstate(invalid="ignore", divide="ignore"):
+        feh_age = np.stack([(ms[:, ib == k] * fe[ib == k]).sum(1) / ms[:, ib == k].sum(1) for k in range(nb)], 1)
+    q = lambda x: np.nanquantile(x, [0.16, 0.5, 0.84], axis=0)
+    ts = read_thestorm(a.thestorm)
+    area = a.area_pc2
+    # thestorm SFR is per unit area (its intmother / areareg normalisation); put both on Msun/yr/kpc^2
+    pj_sfr = q(sfr) / (area / 1e6)
+    # thestorm sol_vs_time uses finer (shifted) bins: rebin to ours by mass in each of our bins
+    ts_edges = np.concatenate([ts["age_lo"], ts["age_hi"][-1:]])
+    ts_mass = ts["sfr"] * np.diff(ts_edges) * 1e9                                # arbitrary units x yr
+    gyr = 10 ** edges / 1e9
+    cum = np.concatenate([[0], np.cumsum(ts_mass)])
+    ts_rebin = np.diff(np.interp(gyr, ts_edges, cum))
+    frac_pj = q(mass_age / mass_age.sum(1, keepdims=True))
+    frac_ts = ts_rebin / ts_rebin.sum()
+    zsun = 0.0152
+    ts_feh = np.log10(np.maximum(ts["z"], 1e-6) / zsun)
+    cum_pj = q(np.cumsum(mass_age[:, ::-1], 1)[:, ::-1] / mass_age.sum(1, keepdims=True))
+    cum_ts = np.cumsum(frac_ts[::-1])[::-1]
+    out = dict(age_edges_gyr=gyr.tolist(), mass_frac_popjax=frac_pj.tolist(), mass_frac_thestorm=frac_ts.tolist(),
+               cumulative_popjax=cum_pj.tolist(), cumulative_thestorm=cum_ts.tolist(),
+               mean_feh_popjax=q(feh_age).tolist(),
+               total_mass_popjax=q(mass_age.sum(1)).tolist(), sfr_density_popjax=pj_sfr.tolist(),
+               t50_popjax=None, t50_thestorm=None)
+    def tq(cumfrac, f):                    # age (Gyr) by which fraction f of the mass had formed (from the old end)
+        c = 1 - np.asarray(cumfrac)        # fraction formed before each edge (old -> young)
+        return float(np.interp(f, c[::-1], gyr[:-1][::-1]))
+    out["t50_popjax"] = [tq(c, 0.5) for c in cum_pj]
+    out["t50_thestorm"] = tq(cum_ts, 0.5)
+    out["t90_popjax"] = [tq(c, 0.9) for c in cum_pj]
+    out["t90_thestorm"] = tq(cum_ts, 0.9)
+    with open(os.path.join(a.outdir, "compare.json"), "w") as fo:
+        json.dump(out, fo, indent=1)
+
+    fig, ax = plt.subplots(1, 3, figsize=(17, 4.8))
+    x = 0.5 * (gyr[1:] + gyr[:-1])
+    ax[0].step(gyr[:-1], frac_pj[1] / np.diff(gyr), where="post", color="C0", label="popjax (MIST)")
+    ax[0].fill_between(gyr[:-1], frac_pj[0] / np.diff(gyr), frac_pj[2] / np.diff(gyr), step="post", color="C0", alpha=0.3)
+    ax[0].step(gyr[:-1], frac_ts / np.diff(gyr), where="post", color="C3", label="thestorm (BaSTI)")
+    ax[0].set_xlabel("age (Gyr)"); ax[0].set_ylabel("fraction of mass formed per Gyr"); ax[0].legend()
+    ax[1].plot(gyr[:-1], cum_pj[1], color="C0", label="popjax")
+    ax[1].fill_between(gyr[:-1], cum_pj[0], cum_pj[2], color="C0", alpha=0.3)
+    ax[1].plot(gyr[:-1], cum_ts, color="C3", label="thestorm")
+    ax[1].set_xlabel("age (Gyr)"); ax[1].set_ylabel("cumulative mass fraction (formed before age)"); ax[1].legend()
+    fq = q(feh_age)
+    ax[2].errorbar(x, fq[1], yerr=[fq[1] - fq[0], fq[2] - fq[1]], fmt="o", color="C0", ms=3, label="popjax mean [Fe/H]")
+    tx = 0.5 * (ts["age_lo"] + ts["age_hi"])
+    good = ts["sfr"] > 0
+    ax[2].plot(tx[good], ts_feh[good], "s", color="C3", ms=3, label="thestorm log(Z/0.0152)")
+    ax[2].set_xlabel("age (Gyr)"); ax[2].set_ylabel("[Fe/H]"); ax[2].legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(a.outdir, "sfh_vs_thestorm.png"), dpi=110)
+
+    # Hess diagrams: data, model, residual
+    dat, mod = s["data"], s["model_map"] + rec["config"]["bkg"]
+    ce, me = s["color_edges"], s["mag_edges"]
+    fig, ax = plt.subplots(1, 3, figsize=(14, 6), sharey=True)
+    vmax = np.percentile(dat[dat > 0], 99.5)
+    for k, (img, t) in enumerate([(dat, "SMASH Field 55"), (mod, "popjax MAP model")]):
+        ax[k].imshow(np.log10(np.maximum(img.T, 0.1)), origin="lower", aspect="auto", extent=[ce[0], ce[-1], me[0], me[-1]],
+                     vmin=-1, vmax=np.log10(vmax), cmap="viridis")
+        ax[k].set_title(t); ax[k].set_xlabel("g - i")
+    r = (dat - mod) / np.sqrt(mod)
+    im = ax[2].imshow(r.T, origin="lower", aspect="auto", extent=[ce[0], ce[-1], me[0], me[-1]], vmin=-5, vmax=5, cmap="RdBu_r")
+    ax[2].set_title("(data - model) / sqrt(model)"); ax[2].set_xlabel("g - i")
+    ax[0].set_ylabel("i"); ax[0].invert_yaxis()
+    fig.colorbar(im, ax=ax[2])
+    fig.tight_layout()
+    fig.savefig(os.path.join(a.outdir, "hess_data_model.png"), dpi=110)
+    print(json.dumps({k: v for k, v in out.items() if k.startswith(("t50", "t90", "total"))}))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["fit", "compare"])
+    ap.add_argument("--obs"); ap.add_argument("--field"); ap.add_argument("--grid"); ap.add_argument("--bc")
+    ap.add_argument("--outdir", required=True)
+    ap.add_argument("--thestorm", help="thestorm_sol_vs_time.out")
+    ap.add_argument("--area-pc2", type=float, default=295746.24124303897, help="thestorm areareg")
+    ap.add_argument("--fehs", type=float, nargs="+", default=[-2.0, -1.5, -1.25, -1.0, -0.75, -0.5, -0.25, 0.0])
+    ap.add_argument("--color-range", type=float, nargs=2, default=[-0.6, 2.6])
+    ap.add_argument("--mag-range", type=float, nargs=2, default=[15.5, 23.5])
+    ap.add_argument("--dcolor", type=float, default=0.05); ap.add_argument("--dmag", type=float, default=0.1)
+    ap.add_argument("--step", type=float, default=0.01)
+    ap.add_argument("--nsub", type=int, default=4); ap.add_argument("--nq", type=int, default=20)
+    ap.add_argument("--err-floor", type=float, default=0.01)
+    ap.add_argument("--comp-alpha", type=float, default=2.63)
+    ap.add_argument("--comp-method", choices=["err", "lf"], default="err")
+    ap.add_argument("--comp-err", type=float, default=0.2)
+    ap.add_argument("--dmod", type=float, default=18.5); ap.add_argument("--av", type=float, default=0.26)
+    ap.add_argument("--bkg", type=float, default=0.05)
+    ap.add_argument("--free-imf", action="store_true")
+    ap.add_argument("--sfh-prior", default=None, help="JSON dict passed to Posterior(sfh_prior=...)")
+    ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
+    ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    {"fit": cmd_fit, "compare": cmd_compare}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

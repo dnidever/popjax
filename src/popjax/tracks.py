@@ -323,6 +323,8 @@ def iso_columns(iso, i):
 def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="linear", repair=True):
     """Popjax EEP grid from MIST track sets (one per [Fe/H]) at arbitrary ages.
 
+    ``segments``: PARSEC_SEGMENTS (up to the RGB tip) or MIST_HB_SEGMENTS
+    (through core He burning and the early AGB).
     The stored quantities are QUANTITIES plus ``dFeH`` (surface minus
     initial [Fe/H]), which the bolometric corrections need.
     Returns the same dict layout as :func:`popjax.mist.build_eep_grid_mist`,
@@ -343,7 +345,7 @@ def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="
         for i in range(len(la)):
             c = iso_columns(iso, i)
             try:
-                lab = mist_labels(c["eep"], c["log_Teff"], c["log_L"], c["phase"])
+                lab = mist_labels(c["eep"], c["log_Teff"], c["log_L"], c["phase"], hb=len(segments) > 3)
                 v, mv = iso_to_eep(c["initial_mass"], c["log_Teff"], c["log_L"], c["log_g"], c["star_mass"],
                                    lab, mags={"dFeH": c["feh_surf"] - ts.feh}, segments=segments)
             except ValueError as err:

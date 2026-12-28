@@ -153,11 +153,71 @@ jitted, float32, median of 5 calls:
   the number of points (components × sub-ages × 481 × nsub × (1 + nq)). The
   error matrices and re-binning add a fixed ~0.05–0.1 s.
 
+## Core He burning and the early AGB (2026-12-28)
+
+The isochrone grid can now continue past the RGB tip, through core He
+burning (horizontal branch, red clump, blue loops) to the first thermal pulse
+on the AGB. File: `mist_v12_eepgrid_hb_d002.npz`, 161 ages × 14 [Fe/H] ×
+731 EEPs, 41 MB.
+
+* **Segments** (`popjax.eep.MIST_HB_SEGMENTS`). The first 481 EEPs are the
+  same as before. Then:
+
+  | segment | MIST EEPs | popjax EEPs |
+  |---|---|---|
+  | RGB tip → ZACHEB (He flash / ignition) | 605–631 | 20 |
+  | core He burning | 631–707 | 150 |
+  | early AGB, up to the first thermal pulse | 707–808 | 80 |
+
+  The TP-AGB and later phases stay masked. `mist_labels(..., hb=True)` gives
+  the labels, and `build_eep_grid_tracks(..., segments=MIST_HB_SEGMENTS)`
+  builds the grid. The isochrone construction from the tracks is the same as
+  for the earlier phases.
+* **[Fe/H] = −4 is dropped.** All MIST v1.2 −4.0 tracks below 0.95 M☉ stop
+  at the ZACHEB (the HB models were not computed), so −4.0 isochrones older
+  than log age 9.82 have no HB. The HB grid covers −3.5 to +0.5.
+* **Against MIST's published isochrones** (core He burning; worst point per
+  isochrone in the CMD, median over ages; `docs/results/hb/`):
+  * **[Fe/H] −2.0 to +0.5:** 2–9 mmag (p90 6–130 mmag; the p90 is largest at
+    log age < 8.9, among the blue loops).
+  * **[Fe/H] −3.0 and −2.5, log age ≥ 8.9:** 0.4–0.7 mag off. The old,
+    very metal-poor HB of our isochrones and of the published ones disagree.
+    I haven't diagnosed it yet; it could be bad HB tracks in those two sets,
+    or differences in how MIST's `iso` code treats them. Don't use the HB
+    grid below [Fe/H] = −2 until this is understood.
+  * **Early AGB:** 2–15 mmag at [Fe/H] ≥ −2.
+* **Age interpolation** (held out at 0.02 dex training spacing):
+  * core He burning: 4–14 mmag median (p90 14–65);
+  * early AGB: 1–6 mmag.
+* **Against the independent Monte Carlo** (same tests as above, with the
+  Monte Carlo isochrones also run to EEP 808):
+  * Totals agree to 0.1–0.9%.
+  * Likelihood-ratio statistic per occupied bin, default settings → fine
+    settings (fine step 0.01, nq 30, sub-ages 0.005 dex): 1.64 → 1.42 at
+    log age 10.0; 1.99 → 1.51 at 9.6; 2.06 → 1.53 at 9.0; 2.34 → 1.56 at
+    8.5.
+  * The red clump's position and its strength in the luminosity function
+    match. The remaining excess over the noise is a little larger than for
+    the RGB-tip-only engine (1.12–1.15 at fine settings).
+
+![Monte Carlo vs model with the red clump, log age 9.6–9.7](figures/hb/mc_vs_model_logage9.6_fine.png)
+
+## Fixed templates (foreground / background)
+
+`CMDModel(..., templates=T)` adds fixed Hess diagrams with free amplitudes,
+appended to `mass` (`model.ncomp` SFH boxes, `model.ntemp` templates,
+`model.nmass` in total). `CMDModel.template_from_points(response, A, B)`
+turns a list of stars into a template (e.g. a Besançon/TRILEGAL foreground
+model, or an empirical control field). It passes them through the same
+completeness and errors as the model. The fitter sees the template
+amplitudes as extra linear parameters.
+
 ## Known limitations / next steps
 
 * **Model physics.**
-  * Phases after the RGB tip (red clump/HB, AGB) are masked. They need the
-    ZAHB → AGB EEP segments in the isochrone grid.
+  * Phases after the RGB tip: core He burning and the early AGB are in the
+    HB grid (above). The TP-AGB is still masked, and the HB below
+    [Fe/H] = −2 disagrees with MIST's published isochrones.
   * Post-MS star counts for log age < 8.9 inherit 3–8% steps from the MIST
     track mass spacing (see the isochrone doc). Weights from track lifetimes
     would fix that.
@@ -166,6 +226,6 @@ jitted, float32, median of 5 calls:
     a convolution in the A_V direction.
   * Completeness and errors are analytic per band. Artificial-star-test
     kernels plug in as the R matrices.
-* **Not built yet** (the next pieces of the plan): a NUTS driver
-  (numpyro/blackjax), a field-star/background model, the thestorm `hmods`
-  exporter, and the SMASH Field 55 regression test against thestorm.
+* **Not built yet:** the thestorm `hmods` exporter. (The NUTS driver is in
+  `docs/fitting.md`, foreground templates are above, and the SMASH Field 55
+  comparison is in `docs/smash_field55.md`.)

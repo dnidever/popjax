@@ -21,6 +21,13 @@ for s in $STEPS; do
     mc)      $PY mc --outdir $O ;;
     mc_old)  $PY mc --outdir $O/old --box 10.0 10.1 -1.5 ;;
     mc_young) $PY mc --outdir $O/young --box 8.5 8.6 -0.5 ;;
+    mc_hb)   # with core He burning and the early AGB (HB grid), fine settings and default
+             PYH="$P/env/bin/python -I $P/repo/benchmarks/deposit_validate.py --grid $W/mist_v12_eepgrid_hb_d002.npz --bc $W/bc_decam.npz --cachedir $W/cache --maxeep 808"
+             for box in "10.0 10.1 -1.5" "9.6 9.7 -1.0" "9.0 9.1 -0.5" "8.5 8.6 -0.5"; do
+               t=$(echo $box | cut -d" " -f1)
+               $PYH mc --box $box --outdir $O/hb/$t/fine --nq 30 --subdl 0.005 --step 0.01
+               $PYH mc --box $box --outdir $O/hb/$t/default
+             done ;;
     exp)     # isolate discreteness effects on the young and intermediate boxes
              for box in "8.5 8.6 -0.5" "9.6 9.7 -1.0"; do
                t=$(echo $box | cut -d" " -f1)

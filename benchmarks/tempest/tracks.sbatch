@@ -26,6 +26,10 @@ for s in $STEPS; do
     fehinterp) # hold out every other [Fe/H] at >= -2 (0.5 dex training spacing) and -3.5, -2.5 (1.0 dex)
              $PY fehinterp --grid $W/grid_d001.npz --bc $W/bc_decam.npz --cachedir $W/cache \
                --train -4 -3 -2 -1.5 -1 -0.5 0 0.5 --out $W/fehinterp_x2.json ;;
+    compare_hb) $PY compare --hb --cachedir $W/cache --isodir $P/mist/v1.2/MIST_v1.2_vvcrit0.4_DECam --bc $W/bc_decam.npz --out $W/compare_hb.json ;;
+    build_hb)   $PY build --hb --cachedir $W/cache --out $W/grid_hb_d001.npz --dlogage 0.01 --nproc 15 ;;
+    holdout_hb) $PY holdout --grid $W/grid_hb_d001.npz --bc $W/bc_decam.npz --out $W/holdout_hb.json --strides 2 --min-feh -3.5 ;;
+    export_hb)  $PY export --grid $W/grid_hb_d001.npz --out $W/mist_v12_eepgrid_hb_d002.npz --stride 2 --min-feh -3.5 ;;  # MIST -4.0 tracks < 0.95 Msun stop at the ZACHEB
     export)  $PY export --grid $W/grid_d001.npz --out $W/mist_v12_eepgrid_d002.npz --stride 2 ;;
   esac
 done

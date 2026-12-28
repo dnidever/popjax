@@ -8,7 +8,8 @@ length (MIST-style "equal distance" EEPs).  After resampling, EEP number k
 means the same evolutionary point at every (age, [M/H]) node, so the grid can
 be interpolated (or emulated) at fixed EEP.
 
-Default segments (HB / CHeB and later are masked for now):
+Default segments (``MIST_HB_SEGMENTS`` adds the He flash, core He burning and
+the early AGB for MIST; see below):
 
 ====  ==============  =======  =====================================
 seg   PARSEC labels   n EEPs   meaning
@@ -39,6 +40,12 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 
 PARSEC_SEGMENTS = (((0, 1), 200), ((2,), 80), ((3,), 200))
+# Through core-He burning to the start of the TP-AGB (MIST tracks only; labels
+# from popjax.mist.mist_labels(..., hb=True)).  The first 481 EEPs are the same
+# as PARSEC_SEGMENTS; then 4 = RGB tip -> ZACHEB (He flash / ignition),
+# 5 = core He burning (HB, red clump, blue loops), 6 = early AGB up to the
+# first thermal pulse.
+MIST_HB_SEGMENTS = PARSEC_SEGMENTS + (((4,), 20), ((5,), 150), ((6,), 80))
 QUANTITIES = ("logTe", "logL", "logg", "logMcur", "logMini", "logdMini")
 # path-length weights for (logTe, logL, logMini): roughly mag per dex, so the
 # EEPs are spread evenly along the isochrone in a (colour, magnitude) sense.

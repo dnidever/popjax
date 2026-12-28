@@ -16,6 +16,13 @@ model evaluation only applies the fit parameters:
 
 ``hess(params)`` is jit/grad-able; ``basis(params)`` returns one Hess
 diagram per component for linear (fixed-nonlinear-parameter) SFH solves.
+
+**Fixed templates.** ``templates`` (ntemp, nc, nm) are extra Hess diagrams
+that do not depend on the population parameters, e.g. a Milky Way
+foreground model or an empirical background field.  Their amplitudes are
+appended to ``mass``: ``mass`` has ``ncomp + ntemp`` entries, ``basis``
+returns ``ncomp + ntemp`` diagrams, and ``hess`` adds sum_j a_j T_j.  Use
+:meth:`template_from_points` to make one from a list of stars.
 """
 
 from __future__ import annotations
@@ -35,8 +42,11 @@ def components_grid(logage_edges, fehs):
 
 class CMDModel:
     def __init__(self, eepgrid, bct, response, components, nsub=4, nq=10, qmin=0.1, av_ref=0.5,
-                 imf_breaks=(0.08, 0.5, 300.0), imf_mnorm=(0.08, 100.0), sub_logage=None):
+                 imf_breaks=(0.08, 0.5, 300.0), imf_mnorm=(0.08, 100.0), sub_logage=None, templates=None):
         self.response = response
+        self.templates = None if templates is None else jnp.asarray(np.asarray(templates), jnp.float32)
+        if self.templates is not None and self.templates.ndim == 2:
+            self.templates = self.templates[None]
         self.grid = response.grid
         self.components = list(components)
         self.imf_breaks, self.imf_mnorm = imf_breaks, imf_mnorm
@@ -72,6 +82,30 @@ class CMDModel:
         # q, dq are shared (not batched) — undo the vmap batching on them
         self.points.q, self.points.dq = pts.q[0], pts.dq[0]
 
+    @property
+    def ncomp(self):
+        return len(self.components)
+
+    @property
+    def ntemp(self):
+        return 0 if self.templates is None else int(self.templates.shape[0])
+
+    @property
+    def nmass(self):
+        """Length of params["mass"]: SFH components, then template amplitudes."""
+        return self.ncomp + self.ntemp
+
+    @staticmethod
+    def template_from_points(response, A, B, w=None):
+        """Expected observed Hess diagram of a fixed list of stars with true
+        magnitudes (A, B) in the grid's two bands (apparent, already reddened),
+        passed through the same completeness and errors as the model.
+        ``w`` weights (default 1 per star)."""
+        A = jnp.asarray(A, jnp.float32)
+        B = jnp.asarray(B, jnp.float32)
+        w = jnp.ones_like(A) if w is None else jnp.asarray(w, jnp.float32)
+        return np.asarray(jax.jit(response.hess)(A, B, w))
+
     # ------------------------------------------------------------ evaluation
     def imf(self, alpha):
         return PowerLawIMF(alpha, self.imf_breaks, self.imf_mnorm)
@@ -94,13 +128,20 @@ class CMDModel:
             w = jnp.concatenate([ws_.ravel(), wb_.ravel()])
             return self.response.hess(A, B, w)
 
-        return jax.vmap(one)(ms, mb, ws, wb)
+        b = jax.vmap(one)(ms, mb, ws, wb)
+        if self.templates is not None:
+            b = jnp.concatenate([b, self.templates.astype(b.dtype)], 0)
+        return b
 
     def hess(self, params):
         """Expected Hess counts (nc, nm) for the full parameter set."""
         ms, mb, ws, wb = self._points(params)
-        m = params["mass"][:, None, None]
+        mass = params["mass"]
+        m = mass[: self.ncomp, None, None]
         A = jnp.concatenate([ms[..., 0].ravel(), mb[..., 0].ravel()])
         B = jnp.concatenate([ms[..., 1].ravel(), mb[..., 1].ravel()])
         w = jnp.concatenate([(ws * m).ravel(), (wb * m[..., None]).ravel()])
-        return self.response.hess(A, B, w)
+        h = self.response.hess(A, B, w)
+        if self.templates is not None:
+            h = h + jnp.tensordot(mass[self.ncomp:], self.templates.astype(h.dtype), 1)
+        return h

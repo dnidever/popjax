@@ -64,9 +64,22 @@ def split_indices(name, na, nm):
 
 
 def phase_groups(segments=(200, 80, 200)):
-    n0, n1, n2 = segments
+    n0, n1, n2 = segments[:3]
     s1, s2 = n0, n0 + n1
     end = s2 + n2
+    if len(segments) > 3:           # He flash, core He burning, early AGB
+        n3, n4, n5 = segments[3:6]
+        return {
+            "lowMS": np.arange(0, int(0.6 * n0)),
+            "upMS": np.arange(int(0.6 * n0), n0 - 20),
+            "TO": np.arange(n0 - 20, s1 + 20),
+            "SGB": np.arange(s1 + 20, s2),
+            "lowRGB": np.arange(s2, s2 + int(0.7 * n2)),
+            "upRGB": np.arange(s2 + int(0.7 * n2), end),
+            "tip": np.array([end]),
+            "CHeB": np.arange(end + n3, end + n3 + n4),
+            "EAGB": np.arange(end + n3 + n4, end + n3 + n4 + n5 + 1),
+        }
     return {
         "lowMS": np.arange(0, int(0.6 * n0)),
         "upMS": np.arange(int(0.6 * n0), n0 - 20),

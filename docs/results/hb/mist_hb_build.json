@@ -1,0 +1,231 @@
+{
+ "shape": [
+  321,
+  15,
+  731,
+  7
+ ],
+ "repaired_tracks": {
+  "0.25": [
+   0.35
+  ]
+ },
+ "nok": 4776,
+ "nfail": 39,
+ "notes": [
+  [
+   9.82,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.83,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.84,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.85,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.86,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.87,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.88,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.89,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.9,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.91,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.92,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.93,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.94,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.95,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.96,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.97,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.98,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   9.99,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.0,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.01,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.02,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.03,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.04,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.05,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.06,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.07,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.08,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.09,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.1,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.11,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.12,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.13,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.14,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.15,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.16,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.17,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.18,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.19,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ],
+  [
+   10.2,
+   -4.0,
+   "segment with labels (5,) has <2 points"
+  ]
+ ],
+ "per_feh_seconds": [
+  9.83268666267395,
+  10.884801864624023,
+  9.47436261177063,
+  9.453306913375854,
+  7.858397960662842,
+  9.50502324104309,
+  8.437207221984863,
+  6.645900249481201,
+  10.14853549003601,
+  8.725106000900269,
+  8.675389528274536,
+  8.701911687850952,
+  8.770241022109985,
+  7.949829816818237,
+  8.487605571746826
+ ],
+ "wall_seconds": 15.413296222686768,
+ "values_bytes_f32": 98553420
+}

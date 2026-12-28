@@ -90,7 +90,7 @@ def cmd_mc(a):
     for k in range(nage):
         s = np.where(iage == k)[0]
         c = iso_columns(iso, k)
-        keep = c["eep"] <= 605                          # up to the RGB tip, like the engine
+        keep = c["eep"] <= a.maxeep                     # same phases as the engine's grid
         mi = c["initial_mass"][keep]
         cols = {n: c[n][keep] for n in ("log_Teff", "log_L", "log_g", "feh_surf")}
 
@@ -230,6 +230,7 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--bkg", type=float, default=0.01, help="background per Hess bin in the gradient check")
     ap.add_argument("--nsub", type=int, default=4)
+    ap.add_argument("--maxeep", type=int, default=605, help="last MIST EEP in the Monte Carlo: 605 (RGB tip) or 808 (HB grid)")
     ap.add_argument("--nq", type=int, default=10)
     ap.add_argument("--step", type=float, default=0.02)
     ap.add_argument("--subdl", type=float, default=None, help="sub-age spacing (dex) inside each SFH box; default: grid nodes")

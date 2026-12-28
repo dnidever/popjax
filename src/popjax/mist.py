@@ -26,6 +26,9 @@ from .eep import PARSEC_SEGMENTS, QUANTITIES, iso_to_eep
 
 MIST_TAMS = 454
 MIST_RGBTIP = 605
+MIST_ZACHEB = 631
+MIST_TACHEB = 707
+MIST_TPAGB = 808
 MBOL_SUN = 4.77  # same convention as PARSEC MBOLMAG (BCs are relative to this)
 
 
@@ -55,8 +58,14 @@ def read_iso_cmd(filename):
     return hdr, blocks
 
 
-def mist_labels(eep, logte, logl, phase, frac=0.08):
+def mist_labels(eep, logte, logl, phase, frac=0.08, hb=False):
     """Popjax segment labels (1 MS, 2 SGB, 3 RGB, 9 masked) for one MIST isochrone.
+
+    With ``hb=True`` the phases after the RGB tip get labels too:
+    4 = RGB tip -> ZACHEB (EEP 605-630: He flash or ignition), 5 = core He
+    burning (631-706), 6 = early AGB (707-808, up to the first thermal
+    pulse); later phases stay 9.  The tip point itself (EEP 605) starts
+    segment 4, so the RGB still ends at the tip.
 
     RGB base: the first point after the post-TAMS luminosity minimum where
     logL has risen by ``frac`` of the way from that minimum to the RGB tip.
@@ -79,6 +88,11 @@ def mist_labels(eep, logte, logl, phase, frac=0.08):
     k = int(np.clip(k, 2, n - 3))
     lab[post[:k]] = 2
     lab[post[k:]] = 3
+    if hb:
+        e = np.asarray(eep)
+        lab[(e >= MIST_RGBTIP) & (e < MIST_ZACHEB)] = 4
+        lab[(e >= MIST_ZACHEB) & (e < MIST_TACHEB)] = 5
+        lab[(e >= MIST_TACHEB) & (e <= MIST_TPAGB)] = 6
     return lab
 
 

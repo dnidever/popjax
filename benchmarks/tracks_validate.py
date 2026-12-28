@@ -118,9 +118,10 @@ def cmd_compare(a):
             c = iso_columns(iso, i)
             pe = b["EEP"].astype(int)
             common, ip, im = np.intersect1d(pe, c["eep"], return_indices=True)
-            sel = common <= 605
+            sel = common <= (808 if a.hb else 605)
             ip, im, common = ip[sel], im[sel], common[sel]
-            ms, post = common < 454, common >= 454
+            ms, post = common < 454, (common >= 454) & (common <= 605)
+            cheb, eagb = (common >= 631) & (common < 707), (common >= 707) & (common <= 808)
             dte = c["log_Teff"][im] - b["log_Teff"][ip]
             dll = c["log_L"][im] - b["log_L"][ip]
             dm = np.log10(c["initial_mass"][im] / b["initial_mass"][ip])
@@ -134,14 +135,24 @@ def cmd_compare(a):
             dch = mym[im] - pub_mag[ip]
             gi_pub = pub_mag[:, 0] - pub_mag[:, 2]
             gi_my = mym[:, 0] - mym[:, 2]
-            labp = mist_labels(b["EEP"], b["log_Teff"], b["log_L"], b["phase"])
-            labm = mist_labels(c["eep"], c["log_Teff"], c["log_L"], c["phase"])
+            labp = mist_labels(b["EEP"], b["log_Teff"], b["log_L"], b["phase"], hb=a.hb)
+            labm = mist_labels(c["eep"], c["log_Teff"], c["log_L"], c["phase"], hb=a.hb)
             sp, sm = labp <= 3, labm <= 3
             perp = perp_dist(np.column_stack([gi_my[sm], mym[sm, 2]]), np.column_stack([gi_pub[sp], pub_mag[sp, 2]]))
+            hb_extra = {}
+            if a.hb:   # core He burning and early AGB: my points vs the published polyline of the same phase
+                for nm, L in [("cheb", 5), ("eagb", 6)]:
+                    sp2, sm2 = labp == L, labm == L
+                    if sp2.sum() >= 2 and sm2.any():
+                        pp = perp_dist(np.column_stack([gi_my[sm2], mym[sm2, 2]]),
+                                       np.column_stack([gi_pub[sp2], pub_mag[sp2, 2]]))
+                        hb_extra[f"perp_{nm}"] = float(pp.max())
+                        hb_extra[f"perp_{nm}_median"] = float(np.median(pp))
             r = dict(logage=float(ages[i]), feh=float(hdr["feh"]), n_pub=int(len(pe)), n_my=int(len(c["eep"])),
                      eep_lo_pub=int(pe.min()), eep_lo_my=int(c["eep"].min()),
                      eep_hi_pub=int(pe.max()), eep_hi_my=int(c["eep"].max()))
-            for nm, s in [("ms", ms), ("post", post)]:
+            r.update(hb_extra)
+            for nm, s in [("ms", ms), ("post", post), ("cheb", cheb), ("eagb", eagb)]:
                 if s.any():
                     r[f"dlogTe_{nm}"] = float(np.abs(dte[s]).max())
                     r[f"dlogL_{nm}"] = float(np.abs(dll[s]).max())
@@ -158,16 +169,19 @@ def cmd_compare(a):
             rows.append(r)
             key = (round(float(ages[i]), 2), round(float(hdr["feh"]), 2))
             if key in {(9.0, -1.0), (9.15, -1.0), (10.0, -1.0), (8.5, 0.0), (10.1, -2.0), (9.75, -3.5)}:
-                examples[f"{key[0]}_{key[1]}"] = dict(pub_gi=gi_pub[sp].tolist(), pub_i=pub_mag[sp, 2].tolist(),
-                                                      my_gi=gi_my[sm].tolist(), my_i=mym[sm, 2].tolist())
+                sp3, sm3 = (labp <= 6, labm <= 6) if a.hb else (sp, sm)
+                examples[f"{key[0]}_{key[1]}"] = dict(pub_gi=gi_pub[sp3].tolist(), pub_i=pub_mag[sp3, 2].tolist(),
+                                                      my_gi=gi_my[sm3].tolist(), my_i=mym[sm3, 2].tolist(),
+                                                      pub_lab=labp[sp3].tolist(), my_lab=labm[sm3].tolist())
         print(f"feh {hdr['feh']:+.2f}: {len(blocks)} isochrones in {tmake:.1f}s", flush=True)
-    keys = [k for k in rows[0] if k.startswith(("d", "perp")) and k not in ("di_bc_median",)]
+    keys = sorted(set(k for r in rows for k in r if k.startswith(("d", "perp")) and k != "di_bc_median"))
     summ = {}
     for bname, (lo, hi) in AGE_BINS_FINE.items():
         rs = [r for r in rows if lo <= r["logage"] < hi]
         summ[bname] = {k: _stat([r.get(k, np.nan) for r in rs]) for k in keys}
-    worst = {k: max(rows, key=lambda r: r.get(k, -1) if np.isfinite(r.get(k, -1)) else -1) for k in
-             ["dlogTe_post", "dlogL_post", "perp_chain", "dgi_bc", "dgi_chain_post"]}
+    wk = ["dlogTe_post", "dlogL_post", "perp_chain", "dgi_bc", "dgi_chain_post"] + \
+        (["perp_cheb", "perp_eagb", "dgi_chain_cheb"] if a.hb else [])
+    worst = {k: max(rows, key=lambda r: r.get(k, -1) if np.isfinite(r.get(k, -1)) else -1) for k in wk}
     atomic_json(a.out, dict(summary=summ, worst=worst, rows=rows, examples=examples,
                             bc_mbol_offset_median=float(np.median([r["di_bc_median"] for r in rows]))))
     print(json.dumps(summ, indent=1))
@@ -176,10 +190,11 @@ def cmd_compare(a):
 
 # ------------------------------------------------------------------ build
 def _build_one(args):
-    fn, logages = args
+    fn, logages, hb = args
+    from popjax.eep import MIST_HB_SEGMENTS, PARSEC_SEGMENTS
     from popjax.tracks import TrackSet, build_eep_grid_tracks
     t0 = time.time()
-    d = build_eep_grid_tracks([TrackSet.load(fn)], logages)
+    d = build_eep_grid_tracks([TrackSet.load(fn)], logages, segments=MIST_HB_SEGMENTS if hb else PARSEC_SEGMENTS)
     return d, time.time() - t0
 
 
@@ -192,7 +207,7 @@ def cmd_build(a):
     files = sorted(glob.glob(os.path.join(a.cachedir, "tracks_feh*.npz")))
     t0 = time.time()
     with Pool(min(a.nproc, len(files))) as p:
-        parts = p.map(_build_one, [(f, la) for f in files])
+        parts = p.map(_build_one, [(f, la, a.hb) for f in files])
     parts.sort(key=lambda x: x[0]["mh"][0])
     d0 = parts[0][0]
     values = np.concatenate([p[0]["values"] for p in parts], 1)
@@ -221,6 +236,8 @@ def cmd_holdout(a):
         return
     with np.load(a.grid) as f:
         d = {k: f[k] for k in f.files}
+    jm = np.where(d["mh"] >= a.min_feh - 1e-6)[0]
+    d["mh"], d["values"], d["ok"] = d["mh"][jm], d["values"][:, jm], d["ok"][:, jm]
     ok = d["ok"]
     la, mh = d["logage"], d["mh"]
     if not ok.all():
@@ -389,10 +406,11 @@ def cmd_export(a):
     from popjax.isogrid import EEPGrid
     with np.load(a.grid) as f:
         d = {k: f[k] for k in f.files}
-    if not d["ok"].all():
+    jm = np.where(d["mh"] >= a.min_feh - 1e-6)[0]
+    if not d["ok"][:, jm].all():
         raise SystemExit("grid has failed nodes; fix before export")
     ia = np.arange(0, len(d["logage"]), a.stride)
-    g = EEPGrid(d["logage"][ia], d["mh"], d["values"][ia], quantities=[str(q) for q in d["quantities"]],
+    g = EEPGrid(d["logage"][ia], d["mh"][jm], d["values"][ia][:, jm], quantities=[str(q) for q in d["quantities"]],
                 segments=[int(s) for s in d["segments"]])
     tmp = a.out + ".tmp.npz"
     g.save(tmp)
@@ -409,14 +427,16 @@ def main():
     p = sp.add_parser("compare"); p.add_argument("--cachedir", required=True); p.add_argument("--isodir", required=True)
     p.add_argument("--bc", required=True); p.add_argument("--out", required=True)
     p.add_argument("--min-logage", type=float, default=7.0); p.add_argument("--max-logage", type=float, default=10.2)
-    p.add_argument("--method", default="linear")
-    p = sp.add_parser("build"); p.add_argument("--cachedir", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--method", default="linear"); p.add_argument("--hb", action="store_true")
+    p = sp.add_parser("build"); p.add_argument("--hb", action="store_true"); p.add_argument("--cachedir", required=True); p.add_argument("--out", required=True)
     p.add_argument("--min-logage", type=float, default=7.0); p.add_argument("--max-logage", type=float, default=10.2)
     p.add_argument("--dlogage", type=float, default=0.01); p.add_argument("--nproc", type=int, default=15)
     p = sp.add_parser("holdout"); p.add_argument("--grid", required=True); p.add_argument("--bc", required=True)
     p.add_argument("--out", required=True); p.add_argument("--strides", type=int, nargs="+", default=[2, 4, 5, 10])
+    p.add_argument("--min-feh", type=float, default=-99.0)
     p = sp.add_parser("export"); p.add_argument("--grid", required=True); p.add_argument("--out", required=True)
     p.add_argument("--stride", type=int, default=2)
+    p.add_argument("--min-feh", type=float, default=-99.0, help="drop [Fe/H] sets below this")
     p = sp.add_parser("fehinterp"); p.add_argument("--grid", required=True); p.add_argument("--bc", required=True)
     p.add_argument("--cachedir", required=True); p.add_argument("--out", required=True)
     p.add_argument("--train", type=float, nargs="+", required=True)
