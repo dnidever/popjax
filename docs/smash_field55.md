@@ -177,7 +177,7 @@ NUTS session's finding that a free zp is degenerate with dmod/A_V.
 
 **What is left.** The hump just below the old MSTO, together with a
 distance (18.26–18.28) shorter than the usual 18.5 for this part of the
-SMC, points to the model's turnoff/subgiant region and the RGB/RC not
+LMC (the field is 5.6° east of the LMC centre), points to the model's turnoff/subgiant region and the RGB/RC not
 agreeing on one distance and age. Candidates: the isochrone set (MIST vs
 PARSEC turnoff shapes, the [Fe/H] offset of 0.3–0.5 dex against thestorm),
 the binary model (fb fixed), and crowding, which moves stars brighter by
