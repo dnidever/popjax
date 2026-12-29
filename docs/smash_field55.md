@@ -338,8 +338,9 @@ smash_field55.py fit --grid work_parsec/fine/parsec_hb.npz --comp-shift -0.4 --q
   (TRILEGAL or Besançon for the MW, plus a galaxy count model).
 * Error wings from the data (repeat measurements or artificial stars)
   instead of a 2-parameter fit; a magnitude-dependent wing fraction.
-* The [Fe/H] offset that remains with BaSTI (below): fit a mock made from
-  thestorm's own solution with popjax, to separate the methods.
+* thestorm's Field 55 [Fe/H] is biased high by its zero reddening (below);
+  rerun thestorm with a colour shift (or dereddened input) before using its
+  metallicities.
 * HB: a mass-loss spread for PARSEC (`hb_spread` should work, since the
   PARSEC HB grid has the same layout; untested).
 * Free IMF: still not usable (below). Keep Kroupa fixed.
@@ -424,14 +425,8 @@ popjax's 26). By age it is −0.30 to −0.32 below 3 Gyr, −0.47 to −0.54 at
   (`default.in`). Fixing μ = 18.5 and A_V = 0.263 (3.1 × the median
   catalogue E(B−V)) makes the fit much worse (PLR +11,000, mostly the red
   clump and the MS) and the offset slightly larger (−0.46).
-* **What is left is method.** Candidates: thestorm fits "bundles" with
-  coarse bins (0.06 × 0.8 mag on the RGB, 0.02–0.03 × 0.1 on the MS), so
-  its metallicity comes mainly from the MS/turnoff, while popjax fits the
-  whole Hess diagram at 0.05 × 0.1; thestorm's Monte Carlo errors and
-  completeness from its own recipe; its bins linear in Z; and the
-  random-walk prior here, which smooths along age at fixed [Fe/H]. The
-  direct test is to fit, with popjax, a mock made from thestorm's
-  solution through popjax's BaSTI model.
+* **The mock test (next section) shows the offset is thestorm's zero
+  reddening**, not a popjax bias.
 * A run with thestorm's binaries at fixed distance (`basti_nat_d185_storm`)
   was not usable: with no free nonlinear parameter the fast fitter cannot
   run, and with fb free under a N(0.5, 0.01) prior the data still pushed
@@ -444,4 +439,62 @@ Outputs: Tempest `work_basti/` (raw downloads, `basti_table.fits`,
 `docs/results/smash/` (`residuals_basti.json`, `fit_/compare_basti_*.json`),
 `docs/results/basti/`; `docs/figures/smash/{hess,sfh_vs_thestorm}_basti_*.png`.
 About 10 core-hours (5 fits of 4–11 min on 32 cores, the grid build, tests).
+
+## Mock from thestorm's solution: the [Fe/H] offset is reddening (2026-12-29)
+
+`smash_field55.py mock` puts thestorm's solution (its 51 age bins; each
+bin's mass spread over the popjax [Fe/H] components as a Gaussian centred
+on log(Z/0.0152) with width σ_Z/(Z ln 10), ≥ 0.05) through popjax's BaSTI
+model (BaSTI mags, fb 0.5, q ≥ 0.1, the `basti_storm` field amplitudes),
+scales it to the data's star count, scores it on the real data, and draws
+a Poisson mock (`mock_hess.npz`); `fit --mock-hess` fits that instead of
+the catalogue.
+
+**How thestorm treated the photometry.** `default.in` reads the apparent
+catalogue, subtracts distmod = 18.5 and uses `dist_redd = 'O'` at
+[0, 0], i.e. no colour or magnitude shift. `SMASH_Field55_stars_absmag`
+is exactly apparent − 18.5 for every star, with no dependence on EBV. So
+thestorm fitted reddened stars (median E(B−V) = 0.085, A_V ≈ 0.26,
+E(g−i) ≈ 0.1) with unreddened models.
+
+**thestorm's solution against the data** (through popjax):
+
+| μ, A_V | PLR | note |
+|---|---|---|
+| 18.5, 0.263 | 247,366 | model 0.07–0.1 mag redder than the data at every i |
+| 18.338, 0.274 | 370,511 | |
+| 18.5, 0 (thestorm's assumption) | 137,075 | |
+| popjax fit `basti_rw_nat` | 34,205 | |
+
+**Recovery.** Fitting the μ = 18.5, A_V = 0 mock with popjax (same
+setup, μ and A_V free; `fitmock_av0`): μ = 18.499, A_V = 0.0004,
+t50 / t90 = 5.76 / 12.84 Gyr (input 5.63 / 12.87), and the mean [Fe/H]
+equals the input to 0.00 ± 0.01 dex in every age range. Holding μ, A_V
+and fb at the input (`fitmock_av0_fix`) gives the same. **popjax has no
+metallicity bias.**
+
+**The real data at thestorm's assumptions.** popjax on the data with
+μ = 18.5 and A_V = 0 fixed (`basti_nat_av0`) gives a mean [Fe/H] that
+matches thestorm (mass-weighted −0.03 dex; −0.31 below 3 Gyr, −0.16 at
+3–8 Gyr, +0.09 above 8 Gyr), against −0.39 with A_V free. That fit is far
+worse (PLR 55,424 vs 34,205) and pushes the SFH old (t50 8.1, t90 at the
+13 Gyr edge).
+
+| fit | PLR | Δ[Fe/H] vs thestorm (mass-wtd; <3 / 3–8 / >8 Gyr) |
+|---|---|---|
+| `basti_rw_nat` (μ, A_V free) | 34,205 | −0.39; −0.30 / −0.48 / −0.31 |
+| `basti_nat_d185` (μ 18.5, A_V 0.263) | 45,193 | −0.46 |
+| `basti_nat_av0` (μ 18.5, A_V 0) | 55,424 | −0.03; −0.31 / −0.16 / +0.09 |
+| `fitmock_av0` (mock, vs its input) | 5,150 | −0.00; −0.00 / −0.01 / −0.00 |
+
+**Conclusion.** The 0.4 dex offset is the reddening: with A_V = 0 a
+redder RGB and MS need more metals, and thestorm's higher Z absorbs
+E(g−i) ≈ 0.1. The popjax metallicities (with A_V fitted, 0.24–0.28,
+consistent with the catalogue's 3.1 × E(B−V) = 0.26) are the ones to use.
+thestorm's cumulative SFH is nonetheless close to popjax's, because the
+age information comes mostly from the turnoff luminosities.
+
+Outputs: `docs/results/smash/mock_*.json`, `fit_/compare_{basti_nat_av0,
+fitmock_av0,fitmock_av0_fix}.json`, `docs/figures/smash/sfh_vs_thestorm_*`.
+About 4 core-hours (3 fits, 3 mocks).
 

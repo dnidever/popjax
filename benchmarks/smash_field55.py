@@ -74,7 +74,7 @@ def load_obs(fn):
     return dict(g=g[ok], i=i[ok], gerr=ge[ok], ierr=ie[ok], ebv=np.asarray(d["EBV"], float)[ok])
 
 
-def setup(a):
+def setup(a, edges_gyr=None):
     import jax.numpy as jnp
     from astropy.io import fits
     from popjax.bc import BCTable
@@ -106,6 +106,8 @@ def setup(a):
     R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50),
                           wing_frac=a.wing_frac, wing_scale=a.wing_scale)
     data = np.asarray(hg.bin_data(obs["g"], obs["i"]))
+    if getattr(a, "mock_hess", None):              # fit a mock Hess diagram instead of the data
+        data = np.asarray(np.load(a.mock_hess)["data"], float)
     # foreground template (thestorm's field CMD: absolute = apparent - 18.5)
     f = fits.open(a.field)[1].data
     fg, fi = np.asarray(f["G"], float) + 18.5, np.asarray(f["I"], float) + 18.5
@@ -119,7 +121,7 @@ def setup(a):
             if sel.sum() > 0:
                 T.append(CMDModel.template_from_points(R, fg[sel], fi[sel]))
     T = np.stack(T)
-    edges = np.log10(np.array(THESTORM_AGES_GYR) * 1e9)
+    edges = np.log10(np.array(THESTORM_AGES_GYR if edges_gyr is None else edges_gyr) * 1e9)
     comps = [(float(lo), float(hi), float(fe)) for fe in a.fehs for lo, hi in zip(edges[:-1], edges[1:])]
     grid = EEPGrid.load(a.grid)
     bct = BCTable.load(a.bc)
@@ -190,6 +192,66 @@ def cmd_fit(a):
     os.replace(out + ".tmp", out)
     print(f"fit {tfit:.0f}s ok={rec['ok']} PLR(MAP)={plr:.0f} over {rec['nbins_model_gt_half']} bins",
           {k: rec["post"][k] for k in rec["post"] if k != "mass"}, flush=True)
+
+
+def cmd_mock(a):
+    """thestorm's solution through the popjax model: its PLR on the real data,
+    and a Poisson mock of it to fit with popjax (``fit --mock-hess``).
+
+    Each thestorm age bin's mass (SFR x width) is spread over the --fehs
+    components with a Gaussian in [Fe/H] centred on log(Z/0.0152) with width
+    sigma_Z / (Z ln 10) (at least --mock-min-sig), using thestorm's own age
+    bins.  dmod/av/fb/qmin are the given values (thestorm: 18.5, 0, 0.5,
+    0.1).  The field template amplitudes come from --field-amps (a fit.json)
+    or are 1.  The stellar part is scaled so the total matches the data.
+    """
+    import jax
+    import jax.numpy as jnp
+    from scipy.stats import norm
+    from popjax.hess import poisson_lr
+
+    os.makedirs(a.outdir, exist_ok=True)
+    st = read_thestorm(a.thestorm)
+    eg = np.concatenate([st["age_lo"], st["age_hi"][-1:]])
+    if np.any(np.abs(st["age_lo"][1:] - st["age_hi"][:-1]) > 1e-6):
+        raise ValueError("thestorm age bins are not contiguous")
+    eg[0] = max(eg[0], 0.031)
+    model, data, comps, hg, info = setup(a, edges_gyr=eg)
+    nb = len(eg) - 1
+    fehs = np.asarray(a.fehs, float)
+    fe_edges = np.concatenate([[-np.inf], 0.5 * (fehs[1:] + fehs[:-1]), [np.inf]])
+    mst = np.zeros(model.ncomp)
+    for k in range(nb):
+        m = st["sfr"][k] * (st["age_hi"][k] - st["age_lo"][k]) * 1e9
+        z = st["z"][k]
+        if not (m > 0 and np.isfinite(z) and z > 0):
+            continue
+        c = np.log10(z / 0.0152)
+        sig = max(st["zsig"][k] / (z * np.log(10)) if np.isfinite(st["zsig"][k]) else 0.0, a.mock_min_sig)
+        w = np.diff(norm.cdf((fe_edges - c) / sig))
+        for j in range(len(fehs)):
+            mst[j * nb + k] = m * w[j]
+    amps = np.ones(model.ntemp)
+    if a.field_amps:
+        fm = json.load(open(a.field_amps))["map"]["mass"]
+        amps = np.asarray(fm[-model.ntemp:], float)
+    p = dict(dmod=a.dmod, av=a.av, alpha=jnp.array([1.3, 2.3]), fb=a.fb)
+    hess = jax.jit(model.hess)
+    H1 = np.asarray(hess({**p, "mass": jnp.asarray(np.concatenate([mst, np.zeros(model.ntemp)]), jnp.float32)}))
+    Hf = np.asarray(hess({**p, "mass": jnp.asarray(np.concatenate([np.zeros(model.ncomp), amps]), jnp.float32)}))
+    scale = (data.sum() - Hf.sum()) / H1.sum()
+    expect = scale * H1 + Hf
+    plr = float(poisson_lr(jnp.asarray(expect + a.bkg), jnp.asarray(data)))
+    mock = np.random.default_rng(a.seed).poisson(expect + a.bkg).astype(float)
+    np.savez_compressed(os.path.join(a.outdir, "mock_hess.npz"), data=mock, expect=expect.astype(np.float32))
+    np.savez_compressed(os.path.join(a.outdir, "samples.npz"), data=data, model_map=expect.astype(np.float32),
+                        color_edges=hg.color_edges, mag_edges=hg.mag_edges)
+    rec = dict(info=info, plr_real_data=plr, nbins_model_gt_half=int((expect > 0.5).sum()), scale=float(scale),
+               total_mass=float(scale * mst.sum()), field_amps=amps.tolist(), age_edges_gyr=eg.tolist(),
+               fehs=fehs.tolist(), mass_true=(scale * mst).tolist(), config=vars(a))
+    json.dump(rec, open(os.path.join(a.outdir, "mock.json"), "w"), indent=1, default=float)
+    print(f"thestorm solution through popjax: PLR {plr:.0f} on the real data over {rec['nbins_model_gt_half']} bins; "
+          f"mock with {mock.sum():.0f} stars -> {a.outdir}/mock_hess.npz", flush=True)
 
 
 def read_thestorm(fn):
@@ -290,7 +352,7 @@ def cmd_compare(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["fit", "compare"])
+    ap.add_argument("cmd", choices=["fit", "compare", "mock"])
     ap.add_argument("--obs"); ap.add_argument("--field"); ap.add_argument("--grid"); ap.add_argument("--bc")
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--thestorm", help="thestorm_sol_vs_time.out")
@@ -328,9 +390,12 @@ def main():
     ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
     ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--mock-hess", default=None, help="fit: use this npz's 'data' Hess diagram instead of the catalogue")
+    ap.add_argument("--field-amps", default=None, help="mock: fit.json whose field-template amplitudes to use")
+    ap.add_argument("--mock-min-sig", type=float, default=0.05, help="mock: minimum [Fe/H] width per age bin")
     ap.add_argument("--label", default="MIST", help="isochrone set name for the SFH plot legend")
     a = ap.parse_args()
-    {"fit": cmd_fit, "compare": cmd_compare}[a.cmd](a)
+    {"fit": cmd_fit, "compare": cmd_compare, "mock": cmd_mock}[a.cmd](a)
 
 
 if __name__ == "__main__":
