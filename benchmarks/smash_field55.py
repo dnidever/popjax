@@ -148,8 +148,10 @@ def cmd_fit(a):
     start = dict(dmod=a.dmod, av=a.av, alpha=np.array([1.3, 2.3]), fb=a.fb)
     if a.zp_g != 0.0:
         start["zp"] = np.array([a.zp_g, 0.0])          # fixed g zero point (model g + zp_g)
-    fit = ("dmod", "av") + (("alpha", "fb") if a.free_imf else ("fb",) if a.free_fb else ())
+    fit = (() if a.fix_dist else ("dmod", "av")) + (("alpha", "fb") if a.free_imf else ("fb",) if a.free_fb else ())
     priors = dict(dmod=(a.dmod, 0.3), av=(a.av, 0.3))
+    if a.fb_sigma:
+        priors["fb"] = (a.fb, a.fb_sigma)
     if a.free_imf:
         priors["alpha"] = (np.array([1.3, 2.3]), np.array([0.3, 0.5]))
     sfh_prior = None
@@ -312,6 +314,8 @@ def main():
                     help="apparent-i edges splitting the field template into pieces with free amplitudes")
     ap.add_argument("--field-split-gi", type=float, nargs="*", default=[], help="g-i edges, likewise")
     ap.add_argument("--free-imf", action="store_true")
+    ap.add_argument("--fb-sigma", type=float, default=0.0, help="with --free-fb: Normal prior width on fb around --fb")
+    ap.add_argument("--fix-dist", action="store_true", help="hold dmod and av fixed at --dmod/--av (as thestorm does)")
     ap.add_argument("--fb", type=float, default=0.5, help="binary fraction (start value, or fixed)")
     ap.add_argument("--free-fb", action="store_true", help="fit fb (flat on [0,1]) with the IMF fixed")
     ap.add_argument("--qmin", type=float, default=0.1, help="minimum binary mass ratio (flat q in [qmin, 1])")

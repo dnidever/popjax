@@ -338,8 +338,8 @@ smash_field55.py fit --grid work_parsec/fine/parsec_hb.npz --comp-shift -0.4 --q
   (TRILEGAL or Besançon for the MW, plus a galaxy count model).
 * Error wings from the data (repeat measurements or artificial stars)
   instead of a 2-parameter fit; a magnitude-dependent wing fraction.
-* The old-population deficit vs thestorm: refit with BaSTI isochrones to
-  separate model physics from method.
+* The [Fe/H] offset that remains with BaSTI (below): fit a mock made from
+  thestorm's own solution with popjax, to separate the methods.
 * HB: a mass-loss spread for PARSEC (`hb_spread` should work, since the
   PARSEC HB grid has the same layout; untested).
 * Free IMF: still not usable (below). Keep Kroupa fixed.
@@ -361,4 +361,87 @@ mass function only over ~0.75–1.0 M☉ (the MS reaches i ≈ 23.5), so α₁ i
 degenerate with the SFH normalization and the fast_fit surrogate does not
 handle that ridge. The fixed-Kroupa fits stay the reference. Each free-IMF
 fit took 3.3–3.6 h on 32 cores, versus ~0.4 h fixed.
+
+## BaSTI-IAC refit (2026-12-29)
+
+thestorm's mother file uses BaSTI-IAC, the solar-scaled set with
+overshooting, diffusion and η = 0.3 (`P00O1D1E1Y247`; mother-file header,
+indset 5). The BaSTI-IAC site has moved to
+http://basti-iac.oa-abruzzo.inaf.it; its pre-computed DECam isochrones for
+that set (`PREISOCS/P00O1D1E1Y247/P00O1D1E1Y247_decam.tar`, 336 MB, 20
+metallicities, ages 20 Myr–20 Gyr at 10–100 Myr steps) are on Tempest in
+`work_basti/raw`.
+
+**Grid.** The BaSTI files have 2100 points per isochrone and no phase
+labels, but the point index is itself an EEP: the key points sit at the
+same indices for every age and [M/H] (RGB tip 1289, ZAHB 1299, base of the
+RGB 489, MS end 419, core-He-burning sub-points 1449–1809, early AGB to
+2099). `benchmarks/basti_grid.py` labels them and writes a PARSEC-format
+table, and `parsec_grid.py build` resamples it onto the 731-EEP layout
+(120 ages, log age 7.48–10.15, kept at ≥ 0.008 dex spacing; 20 [M/H]
+from −3.2 to +0.3; no failed nodes). log g is computed from M, L and Teff.
+
+**Photometry.** `CMDModel(photometry="grid")` / `--photometry grid` now
+uses the grid's own magnitudes (here BaSTI's DECam mags); the extinction
+coefficients still come from the MIST BC tables. Default stays "bc".
+
+All fits use the reference setup (comp −0.4, 10% wings at 5σ, 6 field
+pieces, random-walk prior) with the same 208 components:
+
+| fit | PLR | HB | RC | RGB | MS | dmod | A_V | fb | t50 / t90 (Gyr) | Δ[Fe/H] |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PARSEC (reference, `final_rw`) | 35,163 | 2,475 | 970 | 2,046 | 18,497 | 18.42 | 0.37 | 0.31 | 5.7 / 10.1 | −0.59 |
+| BaSTI, MIST BCs, q ≥ 0.7, fb free (`basti_rw`) | **33,325** | 2,088 | 485 | 2,115 | 17,598 | 18.35 | 0.28 | 0.23 | 6.0 / 11.8 | −0.41 |
+| BaSTI, MIST BCs, fb 0.5, q ≥ 0.1 (`basti_storm`) | 33,474 | 1,979 | 531 | 2,205 | 17,737 | 18.34 | 0.27 | 0.5 | 5.9 / 11.9 | −0.41 |
+| BaSTI, BaSTI mags (`basti_rw_nat`) | 34,205 | 2,431 | 663 | 2,205 | 17,888 | 18.34 | 0.24 | 0.25 | 6.5 / 12.3 | −0.39 |
+| BaSTI mags, dmod 18.5 and A_V 0.263 fixed (`basti_nat_d185`) | 45,193 | 2,094 | 4,136 | 2,202 | 24,943 | 18.5 | 0.263 | 0.56 | 6.5 / 11.9 | −0.46 |
+| thestorm (BaSTI) | | | | | | 18.5 | | 0.5 | 5.6 / 12.9 | 0 |
+
+The fast fitter's check passed (`ok=True`) for `basti_storm` and
+`basti_nat_d185`, not for `basti_rw` and `basti_rw_nat` (outer MAP loop not
+settled), so PLR differences of ~1–2k between these runs are near the noise.
+
+Δ[Fe/H] is popjax's mean [Fe/H] minus thestorm's log(Z/0.0152), averaged
+over age bins weighted by mass (thestorm's 51 finer age bins matched to
+popjax's 26). By age it is −0.30 to −0.32 below 3 Gyr, −0.47 to −0.54 at
+3–8 Gyr and −0.31 to −0.49 above 8 Gyr for the BaSTI fits (PARSEC: −0.39,
+−0.69, −0.63).
+
+![BaSTI SFH vs thestorm](figures/smash/sfh_vs_thestorm_basti_rw_nat.png)
+
+* **BaSTI fits this field better than PARSEC** (−1,800 in PLR with the
+  same BCs), mostly in the red clump (970 → 485) and HB.
+* **The old-population deficit was the isochrones.** With BaSTI, t90 is
+  11.8–12.3 Gyr (PARSEC 10.1, thestorm 12.9), and the cumulative SFH
+  follows thestorm's to ~0.03 at all ages. t50 moves a little older
+  (6.0–6.5 vs 5.6 Gyr).
+* **The [Fe/H] offset is not the isochrones, and not the definitions.**
+  With BaSTI isochrones and BaSTI photometry it shrinks from −0.6 to −0.4
+  dex but stays, at all ages. thestorm's log(Z/0.0152) is the BaSTI [Fe/H]
+  to ~0.01 dex (its z_to_mh; [Fe/H] = 0 is Z ≈ 0.0150 in this set), and
+  its per-bin value is the median Z, so there is no mean-of-Z bias either.
+* **The fixed distance is not the cause.** thestorm holds μ = 18.5
+  (`default.in`). Fixing μ = 18.5 and A_V = 0.263 (3.1 × the median
+  catalogue E(B−V)) makes the fit much worse (PLR +11,000, mostly the red
+  clump and the MS) and the offset slightly larger (−0.46).
+* **What is left is method.** Candidates: thestorm fits "bundles" with
+  coarse bins (0.06 × 0.8 mag on the RGB, 0.02–0.03 × 0.1 on the MS), so
+  its metallicity comes mainly from the MS/turnoff, while popjax fits the
+  whole Hess diagram at 0.05 × 0.1; thestorm's Monte Carlo errors and
+  completeness from its own recipe; its bins linear in Z; and the
+  random-walk prior here, which smooths along age at fixed [Fe/H]. The
+  direct test is to fit, with popjax, a mock made from thestorm's
+  solution through popjax's BaSTI model.
+* A run with thestorm's binaries at fixed distance (`basti_nat_d185_storm`)
+  was not usable: with no free nonlinear parameter the fast fitter cannot
+  run, and with fb free under a N(0.5, 0.01) prior the data still pushed
+  fb to 1.0.
+* BaSTI with BaSTI's own magnitudes fits slightly worse than BaSTI
+  interiors with MIST BCs (+880), mostly in the HB and red clump.
+
+Outputs: Tempest `work_basti/` (raw downloads, `basti_table.fits`,
+`parsec_hb.npz` = the BaSTI EEP grid), `work_smash/basti_*`; JSON in
+`docs/results/smash/` (`residuals_basti.json`, `fit_/compare_basti_*.json`),
+`docs/results/basti/`; `docs/figures/smash/{hess,sfh_vs_thestorm}_basti_*.png`.
+About 10 core-hours (5 fits of 4–11 min on 32 cores, the grid build, tests).
 
