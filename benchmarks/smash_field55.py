@@ -103,22 +103,32 @@ def setup(a):
     comp = lambda m50: (lambda m: 1.0 / (1.0 + np.exp(a.comp_alpha * (np.asarray(m) - m50))))
     hg = HessGrid(color_range=tuple(a.color_range), dcolor=a.dcolor, mag_range=tuple(a.mag_range), dmag=a.dmag,
                   blue="DECam_g", red="DECam_i", step=a.step, pad=1.0)
-    R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50))
+    R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50),
+                          wing_frac=a.wing_frac, wing_scale=a.wing_scale)
     data = np.asarray(hg.bin_data(obs["g"], obs["i"]))
     # foreground template (thestorm's field CMD: absolute = apparent - 18.5)
     f = fits.open(a.field)[1].data
     fg, fi = np.asarray(f["G"], float) + 18.5, np.asarray(f["I"], float) + 18.5
-    T = CMDModel.template_from_points(R, fg, fi)
+    # optionally split the field into (apparent i) x (g-i) pieces, each with its own amplitude
+    ie = [-np.inf] + list(a.field_split_i) + [np.inf]
+    ce = [-np.inf] + list(a.field_split_gi) + [np.inf]
+    T = []
+    for i0, i1 in zip(ie[:-1], ie[1:]):
+        for c0, c1 in zip(ce[:-1], ce[1:]):
+            sel = (fi >= i0) & (fi < i1) & (fg - fi >= c0) & (fg - fi < c1)
+            if sel.sum() > 0:
+                T.append(CMDModel.template_from_points(R, fg[sel], fi[sel]))
+    T = np.stack(T)
     edges = np.log10(np.array(THESTORM_AGES_GYR) * 1e9)
     comps = [(float(lo), float(hi), float(fe)) for fe in a.fehs for lo, hi in zip(edges[:-1], edges[1:])]
     grid = EEPGrid.load(a.grid)
     bct = BCTable.load(a.bc)
     t0 = time.time()
-    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=a.qmin, templates=T[None],
+    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=a.qmin, templates=T,
                      hb_spread=a.hb_spread, hb_nodes=a.hb_nodes)
     info = dict(nstars=int(len(obs["g"])), nstars_in_hess=float(data.sum()), g50=g50, i50=i50,
                 err_coef_g=cg.tolist(), err_coef_i=ci.tolist(), err_floor=floor, field_stars=int(len(fg)),
-                field_in_hess=float(T.sum()), ebv_median=float(np.median(obs["ebv"])), build_seconds=time.time() - t0,
+                field_in_hess=float(T.sum()), ntemplates=int(len(T)), ebv_median=float(np.median(obs["ebv"])), build_seconds=time.time() - t0,
                 hess_shape=list(data.shape), fine_grid=[hg.na, hg.nb], ncomp=len(comps))
     return model, data, comps, hg, info
 
@@ -146,7 +156,7 @@ def cmd_fit(a):
     if a.sfh_prior:      # JSON text or a file holding it (sbatch --export splits on commas)
         sfh_prior = json.load(open(a.sfh_prior)) if os.path.exists(a.sfh_prior) else json.loads(a.sfh_prior)
     post = Posterior(model, data, start, fit=fit, bkg=a.bkg, priors=priors, sfh_prior=sfh_prior,
-                     components=comps + [("field", "field", "field")] if sfh_prior else None)
+                     components=comps + [("field", "field", "field")] * model.ntemp if sfh_prior else None)
     t0 = time.time()
     res, finfo = fast_fit(post, nchains=a.nchains, nwarmup=a.nwarmup, ndraws=a.ndraws, seed=a.seed)
     tfit = time.time() - t0
@@ -290,12 +300,17 @@ def main():
     ap.add_argument("--step", type=float, default=0.01)
     ap.add_argument("--nsub", type=int, default=4); ap.add_argument("--nq", type=int, default=20)
     ap.add_argument("--err-floor", type=float, default=0.01)
+    ap.add_argument("--wing-frac", type=float, default=0.0, help="fraction of stars in a broad error component")
+    ap.add_argument("--wing-scale", type=float, default=3.0, help="sigma multiplier of the broad component")
     ap.add_argument("--comp-alpha", type=float, default=2.63)
     ap.add_argument("--comp-method", choices=["err", "lf"], default="err")
     ap.add_argument("--comp-err", type=float, default=0.2)
     ap.add_argument("--comp-shift", type=float, default=0.0, help="add to both 50%% completeness mags (profile scans)")
     ap.add_argument("--dmod", type=float, default=18.5); ap.add_argument("--av", type=float, default=0.26)
     ap.add_argument("--bkg", type=float, default=0.05)
+    ap.add_argument("--field-split-i", type=float, nargs="*", default=[],
+                    help="apparent-i edges splitting the field template into pieces with free amplitudes")
+    ap.add_argument("--field-split-gi", type=float, nargs="*", default=[], help="g-i edges, likewise")
     ap.add_argument("--free-imf", action="store_true")
     ap.add_argument("--fb", type=float, default=0.5, help="binary fraction (start value, or fixed)")
     ap.add_argument("--free-fb", action="store_true", help="fit fb (flat on [0,1]) with the IMF fixed")

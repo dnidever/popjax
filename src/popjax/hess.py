@@ -118,14 +118,23 @@ class HessGrid:
         return h
 
 
-def gaussian_response(centers, step, sigma, bias=None):
-    """R[k', k] = P(observed in fine cell k' | true value centers[k]) for Gaussian errors."""
+def gaussian_response(centers, step, sigma, bias=None, wing_frac=0.0, wing_scale=3.0):
+    """R[k', k] = P(observed in fine cell k' | true value centers[k]) for Gaussian errors.
+
+    ``wing_frac`` > 0 makes it a two-Gaussian mixture: a fraction wing_frac of
+    stars has sigma * wing_scale (broad non-Gaussian wings, e.g. from blends
+    and bad measurements at the faint end)."""
     x = np.asarray(centers, float)
     s = np.maximum(np.asarray(sigma(x), float), 1e-4)
     mu = x + (0.0 if bias is None else np.asarray(bias(x), float))
     lo = (x - 0.5 * step)[:, None]
     hi = (x + 0.5 * step)[:, None]
-    p = 0.5 * (erf((hi - mu[None, :]) / (np.sqrt(2) * s[None, :])) - erf((lo - mu[None, :]) / (np.sqrt(2) * s[None, :])))
+
+    def cell(sd):
+        return 0.5 * (erf((hi - mu[None, :]) / (np.sqrt(2) * sd[None, :])) - erf((lo - mu[None, :]) / (np.sqrt(2) * sd[None, :])))
+    p = cell(s)
+    if wing_frac > 0:
+        p = (1 - wing_frac) * p + wing_frac * cell(s * wing_scale)
     return p
 
 
@@ -142,11 +151,12 @@ class Response:
 
     @classmethod
     def gaussian(cls, grid: HessGrid, sigma_blue, sigma_red, comp_blue=None, comp_red=None, comp2d=None,
-                 bias_blue=None, bias_red=None, dtype=jnp.float32):
-        """Gaussian errors sigma_band(true mag), completeness comp_band(true mag) (or comp2d(A, B))."""
+                 bias_blue=None, bias_red=None, wing_frac=0.0, wing_scale=3.0, dtype=jnp.float32):
+        """Gaussian errors sigma_band(true mag), completeness comp_band(true mag) (or comp2d(A, B)).
+        ``wing_frac``/``wing_scale``: optional broad error component (see gaussian_response)."""
         A, B = grid.a_centers, grid.b_centers
-        RA = gaussian_response(A, grid.step, sigma_blue, bias_blue)
-        RB = gaussian_response(B, grid.step, sigma_red, bias_red)
+        RA = gaussian_response(A, grid.step, sigma_blue, bias_blue, wing_frac, wing_scale)
+        RB = gaussian_response(B, grid.step, sigma_red, bias_red, wing_frac, wing_scale)
         if comp2d is not None:
             comp = np.asarray(comp2d(A[:, None], B[None, :]), float)
         else:

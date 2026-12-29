@@ -71,3 +71,15 @@ def test_completeness_scales_counts():
     h2 = R.hess(jnp.array([24.0]), jnp.array([23.0]), jnp.array([1.0]))
     np.testing.assert_allclose(float(h1.sum()), 1.0, rtol=2e-3)
     np.testing.assert_allclose(float(h2.sum()), 0.25, rtol=2e-3)
+
+
+def test_gaussian_response_wings():
+    from popjax.hess import gaussian_response
+    x = np.arange(-5, 5, 0.01)
+    sig = lambda m: 0.05 + 0 * m
+    p0 = gaussian_response(x, 0.01, sig)
+    p1 = gaussian_response(x, 0.01, sig, wing_frac=0.2, wing_scale=4.0)
+    j = len(x) // 2
+    assert np.isclose(p1[:, j].sum(), 1.0, atol=1e-6) and np.isclose(p0[:, j].sum(), 1.0, atol=1e-6)
+    far = np.abs(x - x[j]) > 0.3          # > 6 core sigma: only the wings reach
+    assert np.isclose(p1[far, j].sum(), 0.2 * 0.1336, rtol=0.05) and p0[far, j].sum() < 1e-6   # 0.2 * P(|z| > 1.5)
