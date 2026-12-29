@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/popjax_logo.svg" alt="popjax logo" width="220"></p>
+
 # popjax
 
 Fast, differentiable synthetic stellar populations in JAX (SFH, IMF, binaries, isochrone corrections) for fitting CMDs.
