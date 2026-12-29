@@ -238,7 +238,7 @@ def cmd_compare(a):
 
     fig, ax = plt.subplots(1, 3, figsize=(17, 4.8))
     x = 0.5 * (gyr[1:] + gyr[:-1])
-    ax[0].step(gyr[:-1], frac_pj[1] / np.diff(gyr), where="post", color="C0", label="popjax (MIST)")
+    ax[0].step(gyr[:-1], frac_pj[1] / np.diff(gyr), where="post", color="C0", label=f"popjax ({a.label})")
     ax[0].fill_between(gyr[:-1], frac_pj[0] / np.diff(gyr), frac_pj[2] / np.diff(gyr), step="post", color="C0", alpha=0.3)
     ax[0].step(gyr[:-1], frac_ts / np.diff(gyr), where="post", color="C3", label="thestorm (BaSTI)")
     ax[0].set_xlabel("age (Gyr)"); ax[0].set_ylabel("fraction of mass formed per Gyr"); ax[0].legend()
@@ -302,6 +302,7 @@ def main():
     ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
     ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--label", default="MIST", help="isochrone set name for the SFH plot legend")
     a = ap.parse_args()
     {"fit": cmd_fit, "compare": cmd_compare}[a.cmd](a)
 

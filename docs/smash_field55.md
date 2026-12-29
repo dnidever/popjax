@@ -188,12 +188,69 @@ Outputs: `work_smash/comp-{0.4,0.8,1.2}`, `work_smash/c06_zp{0.0,-0.04,-0.08}`;
 JSON in `docs/results/smash/` (`residuals_comp.json`, `residuals_zp.json`,
 `fit_*.json`, `compare_*.json`); `docs/figures/smash/hess_comp-0.4.png`.
 
+## Isochrone set: PARSEC vs MIST (2026-12-29)
+
+To test whether the MS hump and the short distance come from the stellar
+models, I fit with PARSEC. The only PARSEC set at hand is the chronos table
+(`parsec_grid.fits.gz`: 0.12 dex in log age, 11 [M/H] from −2.19 to +0.3,
+all phases). `benchmarks/parsec_grid.py` resamples it onto the same
+731-EEP layout as the MIST HB grid (`PARSEC_HB_SEGMENTS` in eep.py: the
+PARSEC isochrones jump from the RGB tip to the ZAHB, so segment 3 is a
+straight bridge with negligible mass). To separate model physics from node
+spacing, the MIST HB grid was also cut to the same 24 log ages
+(`mist_hb_coarse.npz`). Both use the MIST BC tables, so only the interiors
+differ. All fits use `--comp-shift -0.4`.
+
+![PARSEC vs MIST isochrones](figures/parsec/parsec_vs_mist.png)
+
+Through the same BCs, the old PARSEC RGB is 0.02–0.04 bluer in g−i than
+MIST at i = 20 (the direction the data want), and the old PARSEC turnoff is
+0.03–0.04 redder (`docs/results/parsec/parsec_vs_mist.json`).
+
+| fit | PLR total | MS | RGB | RC | HB | dmod | A_V | t50 | t90 (Gyr) |
+|---|---|---|---|---|---|---|---|---|---|
+| MIST, 0.02 dex | 68,523 | 38,948 | 3,996 | 5,448 | 3,892 | 18.26 | 0.27 | 7.1 | 12.6 |
+| MIST, PARSEC ages | 71,866 | 39,510 | 4,150 | 6,278 | 3,887 | 18.26 | 0.31 | 7.0 | 12.7 |
+| **PARSEC** | **68,075** | 40,709 | 3,388 | 2,302 | 2,875 | 18.37 | 0.33 | 5.5 | 10.4 |
+| thestorm (BaSTI) | | | | | | | | 5.6 | 12.9 |
+
+MS luminosity function, data/model by i:
+
+| i | 20.25 | 20.75 | 21.25 | 21.75 | 22.25 | 22.75 | 23.25 |
+|---|---|---|---|---|---|---|---|
+| MIST 0.02 | 0.91 | 1.03 | 1.04 | 1.11 | 1.10 | 0.99 | 0.90 |
+| MIST, PARSEC ages | 0.92 | 1.06 | 1.05 | 1.12 | 1.10 | 0.98 | 0.89 |
+| PARSEC | 1.04 | 1.08 | 1.03 | 1.05 | 1.08 | 0.99 | 0.91 |
+
+* **At the same node spacing PARSEC fits much better** (−3,800). The
+  coarse spacing itself costs MIST ~3,300, so a PARSEC grid at 0.02 dex
+  should beat the fine MIST fit by about that much too.
+* **The evolved stars are where PARSEC wins.** The red clump misfit drops
+  from 5,448 to 2,302, the HB from 3,892 to 2,875 and the RGB from 3,996 to
+  3,388. The distance moves from 18.26 to 18.37, toward the usual 18.5.
+  So the RGB-colour / distance problem was mostly MIST.
+* **t50 now agrees with thestorm** (5.5 vs 5.6 Gyr), but PARSEC puts almost
+  nothing older than 11 Gyr (t90 10.4 vs 12.9), and [Fe/H] stays 0.3–0.5 dex
+  below thestorm.
+* **The MS hump is smaller but not gone.** At i 21.5–22 it drops from 1.11
+  to 1.05, but 22.25 stays at 1.08, and the bright MS (i 20–21) now has too
+  few model stars. The MS misfit is 1,800 worse than MIST's, so it is not
+  only the isochrones; crowding and binaries remain the candidates.
+
+Outputs: Tempest `work_parsec/` (grids, comparison plot),
+`work_smash/{parsec_c04,mistcoarse_c04}`; `docs/results/smash/residuals_parsec.json`,
+`fit_/compare_{parsec_c04,mistcoarse_c04}.json`,
+`docs/figures/smash/{hess,sfh_vs_thestorm}_parsec_c04.png`.
+
+![PARSEC SFH vs thestorm](figures/smash/sfh_vs_thestorm_parsec_c04.png)
+
 ## Next steps
 
-* Use `--comp-shift -0.4` as the default for this field until there are
-  artificial-star tests.
-* Find the cause of the MS hump at i 21.5–22.5: refit with PARSEC isochrones,
-  and with free binary fraction / a crowding (blend) term.
+* A PARSEC grid at 0.02 dex in log age and ~0.1 dex in [M/H] (a new
+  download from the CMD web service), so PARSEC can be compared with the
+  fine MIST grid on equal terms.
+* Use `--comp-shift -0.4` for this field until there are artificial-star tests.
+* The MS hump at i 21.5–22.5: free binary fraction and a crowding (blend) term.
 * A foreground model split into parts, or a TRILEGAL/Besançon template.
 * Then refit, with the random-walk prior, and repeat the comparison with
   thestorm.

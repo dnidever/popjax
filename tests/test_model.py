@@ -66,7 +66,7 @@ def test_template_amplitudes_append_to_mass():
     A = rng.uniform(17, 24, 500)
     B = A - rng.uniform(0.0, 1.5, 500)
     T = CMDModel.template_from_points(R, A, B)
-    assert 0 < T.sum() <= 500
+    assert 0 < T.sum() <= 500 * (1 + 1e-5)       # float32 sum
     model, _ = _model(templates=T)
     assert model.ncomp == 2 and model.ntemp == 1 and model.nmass == 3
     p0 = _params([1e4, 3e4])
