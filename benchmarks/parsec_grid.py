@@ -26,7 +26,8 @@ def cmd_build(a):
     os.makedirs(a.workdir, exist_ok=True)
     t0 = time.time()
     tab = Table.read(a.parsec)
-    d = build_eep_grid_parsec(tab, min_logage=a.min_logage, segments=PARSEC_HB_SEGMENTS)
+    d = build_eep_grid_parsec(tab, min_logage=a.min_logage, segments=PARSEC_HB_SEGMENTS, fill_bad=True)
+    bad = d.pop("bad")
     g = EEPGrid.from_dict(d)
     g.save(os.path.join(a.workdir, "parsec_hb.npz"))
     m = EEPGrid.load(a.mist)
@@ -37,7 +38,8 @@ def cmd_build(a):
                  mags=None if m.mags is None else np.asarray(m.mags)[ia], magnames=m.magnames, segments=m.segments)
     mc.save(os.path.join(a.workdir, "mist_hb_coarse.npz"))
     info = dict(parsec_logage=list(map(float, d["logage"])), parsec_mh=list(map(float, d["mh"])),
-                mist_coarse_logage=list(map(float, mla[ia])), segments=d["segments"], seconds=time.time() - t0)
+                mist_coarse_logage=list(map(float, mla[ia])), segments=d["segments"], seconds=time.time() - t0,
+                filled_nodes=bad)
     json.dump(info, open(os.path.join(a.workdir, "parsec_grid.json"), "w"), indent=1)
     print(json.dumps(info))
 

@@ -160,15 +160,24 @@ def parsec_hb_labels(label):
     i3 = np.where(label == 3)[0]
     if len(i3):
         label[i3[-1]] = TIP_LABEL
+    # a few metal-poor isochrones (log age ~9.14) go from core He burning
+    # straight to the TP-AGB: end the early-AGB segment on its first 2 points
+    if np.sum(label == 7) < 2:
+        i8 = np.where((label >= 8) & (label != TIP_LABEL))[0]
+        label[i8[:2]] = 7
     return label
 
 
 def build_eep_grid_parsec(table, min_logage=7.05, magnames=("DECAM_GMAG", "DECAM_RMAG", "DECAM_IMAG", "DECAM_ZMAG"),
-                          segments=PARSEC_SEGMENTS, weights=DEFAULT_WEIGHTS):
+                          segments=PARSEC_SEGMENTS, weights=DEFAULT_WEIGHTS, fill_bad=False):
     """Build an EEP grid from a chronos/PARSEC isochrone table.
 
     With ``segments=PARSEC_HB_SEGMENTS`` the grid runs through core He burning
     to the start of the TP-AGB, in the same 731-EEP layout as the MIST HB grid.
+
+    ``fill_bad=True``: isochrones that cannot be resampled (missing phases)
+    are filled by linear interpolation in log age between the nearest good
+    nodes at the same [M/H]; they are listed in the output's ``bad``.
 
     Returns dict with logage (na,), mh (nm,), values (na,nm,neep,nq),
     mags (na,nm,neep,nmag), magnames, quantities, mbol (na,nm,neep).
@@ -179,6 +188,7 @@ def build_eep_grid_parsec(table, min_logage=7.05, magnames=("DECAM_GMAG", "DECAM
     ne = neep(segments)
     values = np.zeros((len(la), len(mh), ne, len(QUANTITIES)), np.float64)
     mags = np.zeros((len(la), len(mh), ne, len(magnames) + 1), np.float64)
+    bad = []
     tla = np.asarray(table["LOGAGE"])
     tmh = np.asarray(table["MH"])
     for i, a in enumerate(la):
@@ -189,10 +199,29 @@ def build_eep_grid_parsec(table, min_logage=7.05, magnames=("DECAM_GMAG", "DECAM
             t = {c: v[o] for c, v in t.items()}
             mg = {"MBOLMAG": t["MBOLMAG"], **{n: t[n] for n in magnames}}
             lab = parsec_hb_labels(t["LABEL"]) if any(TIP_LABEL in l for l, _ in segments) else t["LABEL"]
-            v, mv = iso_to_eep(t["MINI"], t["LOGTE"], t["LOGL"], t["LOGG"], t["MASS"], lab,
-                               mags=mg, segments=segments, weights=weights)
+            try:
+                v, mv = iso_to_eep(t["MINI"], t["LOGTE"], t["LOGL"], t["LOGG"], t["MASS"], lab,
+                                   mags=mg, segments=segments, weights=weights)
+            except ValueError as e:
+                if not fill_bad:
+                    raise ValueError(f"log age {a}, [M/H] {m}: {e}") from e
+                bad.append((i, j, str(e)))
+                continue
             values[i, j] = v
             mags[i, j] = mv
+    badset = {(i, j) for i, j, _ in bad}
+    for i, j, _ in bad:
+        good = [k for k in range(len(la)) if (k, j) not in badset]
+        lo = max([k for k in good if k < i], default=None)
+        hi = min([k for k in good if k > i], default=None)
+        if lo is None or hi is None:
+            k = hi if lo is None else lo
+            values[i, j], mags[i, j] = values[k, j], mags[k, j]
+        else:
+            w = (la[i] - la[lo]) / (la[hi] - la[lo])
+            values[i, j] = (1 - w) * values[lo, j] + w * values[hi, j]
+            mags[i, j] = (1 - w) * mags[lo, j] + w * mags[hi, j]
     return dict(logage=la, mh=mh, values=values, mags=mags[..., 1:], mbol=mags[..., 0],
                 magnames=list(magnames), quantities=list(QUANTITIES),
-                segments=[n for _, n in segments])
+                segments=[n for _, n in segments],
+                bad=[(float(la[i]), float(mh[j]), e) for i, j, e in bad])

@@ -55,3 +55,9 @@ def test_parsec_hb_segments():
     assert np.isclose(np.sum(10 ** v[:, 5]), mini[np.where(new == 7)[0][-1]] - mini[0], rtol=1e-8)
     assert np.isclose(v[480, 0], te[len(fake_iso()[0]) - 1])     # tip at EEP 480
     assert np.isclose(v[500, 0], 3.75)                            # ZAHB at EEP 500
+
+
+def test_parsec_hb_labels_without_eagb():
+    lab = np.r_[np.ones(5, int), [2, 2, 3, 3, 3], [4, 4, 4], [8, 8, 8, 9]]
+    new = parsec_hb_labels(lab)
+    assert list(new[-4:]) == [7, 7, 8, 9] and new[9] == TIP_LABEL and np.sum(new == TIP_LABEL) == 1

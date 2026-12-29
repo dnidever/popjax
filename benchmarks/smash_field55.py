@@ -114,7 +114,7 @@ def setup(a):
     grid = EEPGrid.load(a.grid)
     bct = BCTable.load(a.bc)
     t0 = time.time()
-    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=0.1, templates=T[None],
+    model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=a.qmin, templates=T[None],
                      hb_spread=a.hb_spread, hb_nodes=a.hb_nodes)
     info = dict(nstars=int(len(obs["g"])), nstars_in_hess=float(data.sum()), g50=g50, i50=i50,
                 err_coef_g=cg.tolist(), err_coef_i=ci.tolist(), err_floor=floor, field_stars=int(len(fg)),
@@ -135,14 +135,16 @@ def cmd_fit(a):
         return
     model, data, comps, hg, info = setup(a)
     print(json.dumps(info), flush=True)
-    start = dict(dmod=a.dmod, av=a.av, alpha=np.array([1.3, 2.3]), fb=0.5)
+    start = dict(dmod=a.dmod, av=a.av, alpha=np.array([1.3, 2.3]), fb=a.fb)
     if a.zp_g != 0.0:
         start["zp"] = np.array([a.zp_g, 0.0])          # fixed g zero point (model g + zp_g)
-    fit = ("dmod", "av") + (("alpha", "fb") if a.free_imf else ())
+    fit = ("dmod", "av") + (("alpha", "fb") if a.free_imf else ("fb",) if a.free_fb else ())
     priors = dict(dmod=(a.dmod, 0.3), av=(a.av, 0.3))
     if a.free_imf:
         priors["alpha"] = (np.array([1.3, 2.3]), np.array([0.3, 0.5]))
-    sfh_prior = json.loads(a.sfh_prior) if a.sfh_prior else None
+    sfh_prior = None
+    if a.sfh_prior:      # JSON text or a file holding it (sbatch --export splits on commas)
+        sfh_prior = json.load(open(a.sfh_prior)) if os.path.exists(a.sfh_prior) else json.loads(a.sfh_prior)
     post = Posterior(model, data, start, fit=fit, bkg=a.bkg, priors=priors, sfh_prior=sfh_prior,
                      components=comps + [("field", "field", "field")] if sfh_prior else None)
     t0 = time.time()
@@ -295,10 +297,13 @@ def main():
     ap.add_argument("--dmod", type=float, default=18.5); ap.add_argument("--av", type=float, default=0.26)
     ap.add_argument("--bkg", type=float, default=0.05)
     ap.add_argument("--free-imf", action="store_true")
+    ap.add_argument("--fb", type=float, default=0.5, help="binary fraction (start value, or fixed)")
+    ap.add_argument("--free-fb", action="store_true", help="fit fb (flat on [0,1]) with the IMF fixed")
+    ap.add_argument("--qmin", type=float, default=0.1, help="minimum binary mass ratio (flat q in [qmin, 1])")
     ap.add_argument("--hb-spread", type=float, default=0.0, help="HB mass-loss spread (Msun), CMDModel(hb_spread=)")
     ap.add_argument("--hb-nodes", type=int, default=4)
     ap.add_argument("--zp-g", type=float, default=0.0, help="fixed zero-point offset added to model g")
-    ap.add_argument("--sfh-prior", default=None, help="JSON dict passed to Posterior(sfh_prior=...)")
+    ap.add_argument("--sfh-prior", default=None, help="JSON dict (or a file with it) passed to Posterior(sfh_prior=...)")
     ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
     ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
