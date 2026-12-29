@@ -244,13 +244,100 @@ Outputs: Tempest `work_parsec/` (grids, comparison plot),
 
 ![PARSEC SFH vs thestorm](figures/smash/sfh_vs_thestorm_parsec_c04.png)
 
+## Overnight 2026-12-29: fine PARSEC, binaries, error wings, field pieces
+
+All fits use `--comp-shift -0.4`; PLR is the Poisson likelihood ratio at the
+MAP over ~4,250 bins (lower is better). The changes were added one at a time:
+
+| step | PLR | HB | RC | RGB | MS | dmod | A_V | fb | t50 / t90 (Gyr) |
+|---|---|---|---|---|---|---|---|---|---|
+| MIST 0.02 dex (start) | 68,523 | 3,892 | 5,448 | 3,996 | 38,948 | 18.26 | 0.27 | 0.5 | 7.1 / 12.6 |
+| PARSEC fine grid | 64,744 | 2,638 | 1,967 | 3,297 | 40,598 | 18.37 | 0.33 | 0.5 | 5.7 / 10.4 |
+| + binaries q ≥ 0.7, fb free | 59,719 | 2,672 | 783 | 2,492 | 38,946 | 18.45 | 0.37 | 0.35 | |
+| + error wings 10% at 5σ | 39,448 | 2,401 | 953 | 2,049 | 21,185 | 18.42 | 0.37 | 0.31 | 5.7 / 10.3 |
+| + field template in 6 pieces | 35,003 | 2,433 | 953 | 2,024 | 18,456 | 18.42 | 0.37 | 0.31 | 5.7 / 10.0 |
+| **+ random-walk SFH prior** | **35,163** | 2,475 | 970 | 2,046 | 18,497 | 18.42 | 0.37 | 0.31 | **5.7 / 10.1** |
+| thestorm (BaSTI) | | | | | | | | | 5.6 / 12.9 |
+
+PLR per bin went from 16.7 (first fit, 70,234) to 8.2, and the importance
+check passes (`ok=True`) for the first time on this field.
+
+**Fine PARSEC grid.** `benchmarks/parsec_download.py` fetched PARSEC v1.2S
++ COLIBRI (CMD 3.8, DECam, Kroupa, η_Reimers 0.2) at log age 7.37–10.13 by
+0.02 and [M/H] −2.1..+0.3 by 0.1 (25 requests of ~45 s; ~430 MB). The CMD
+server omits its intermediate certificate, so the download uses a CA bundle
+with ZeroSSL RSA DV SSL CA 2 added (fetched from the CA's AIA address;
+verification on). 3 isochrones (log age 9.13–9.15, [M/H] ≤ −1.7) have no
+early-AGB label; their EAGB segment ends on the first 2 TP-AGB points. As
+predicted from the coarse test, the fine grid gains ~3,300 over the
+0.12-dex PARSEC grid, and t50 matches thestorm.
+
+**Binaries.** With the default flat q on [0.1, 1], a free fb runs to the
+bound (1.0). With companions restricted to q ≥ 0.5 / 0.7 / 0.85 the fit
+settles at fb = 0.58 / 0.37 / 0.26 and is better (coarse grid: 62,481 /
+62,134 vs 63,448 at q ≥ 0.1). The data want near-equal-mass binaries (a
+visible binary sequence above the MS, and the red clump sharpened), not
+many low-q companions. qmin 0.7 is used from here; fb ≈ 0.31 with wings.
+
+**Error wings (the biggest fix).** The residual image showed data excesses
+on both sides of the faint MS (i > 22) and a deficit on its ridge: the
+catalogue errors have non-Gaussian wings that the 16–84% width statistic
+did not see. `Response.gaussian(wing_frac, wing_scale)` now allows a
+two-Gaussian kernel (a fraction of stars at k × σ). Scan (fine PARSEC,
+q ≥ 0.7, fb free):
+
+| wings | 3σ | 5σ | 8σ |
+|---|---|---|---|
+| 5% | 48,808 | 41,762 | 40,144 |
+| 10% | 44,180 | **39,448** | 44,372 |
+| 20% | 42,491 | 50,507 | |
+
+(none: 59,719.) The MS misfit halves (38.9k → 21.2k).
+
+**Field template pieces.** `--field-split-i 20 22 --field-split-gi 1.0`
+cuts thestorm's field CMD into 6 pieces with free amplitudes. Fitted
+amplitudes (i < 20 blue/red; 20–22 blue/red; > 22 blue/red): 0.95, 1.04,
+1.28, 0.50, 0.01, 1.38. The faint red excess (i > 22, g−i 1.1–2) needs 38%
+more "field" (probably unresolved background galaxies the template lacks),
+and the template's i 20–22 red stars are 2× too many. PLR −4,400.
+
+**Random-walk prior.** `dict(order=1, sigma_scale=1.0)` costs only 160 in
+PLR and gives a smooth SFH (fitted σ = 1.27). The age–metallicity relation
+is now nearly monotonic, from [Fe/H] ≈ −1.3 at 10–12 Gyr to −0.2 at the
+youngest ages.
+
+![final residuals](figures/smash/hess_final_rw.png)
+![final SFH vs thestorm](figures/smash/sfh_vs_thestorm_final_rw.png)
+
+**Comparison with thestorm (BaSTI).** The cumulative SFH agrees to ~0.02
+back to 6 Gyr (t50 5.7 vs 5.6 Gyr). Older than 8 Gyr popjax forms less:
+t90 10.1 vs 12.9 Gyr, and ~2% vs ~9% of the mass in the oldest bin (13–13.9 Gyr). [Fe/H]
+is still 0.4–0.6 dex below thestorm's log(Z/0.0152) at all ages; part of
+that is the definition (PARSEC [M/H] vs BaSTI Z with its own Z☉), part is
+the different isochrones.
+
+**What is left** (PLR 35k): the faint red residuals at i > 22 (field /
+galaxies), the HB (2.4k; PARSEC has one η), and the MS just below the old
+turnoff (data/model 1.04–1.07 at i 21.5–22.5).
+
+Outputs: Tempest `work_parsec/fine/` (download, grid), `work_smash/{parsecfine_c04,
+pf_*,pc_*,pfw_*,final_rw}`; JSON in `docs/results/smash/` (`residuals_{fb,night,wings,wings2,fs,final}.json`,
+`fit_*.json`, `compare_*.json`); `docs/results/parsec/parsec_fine_grid.json`.
+
+Reference fit:
+```
+smash_field55.py fit --grid work_parsec/fine/parsec_hb.npz --comp-shift -0.4 --qmin 0.7 --free-fb \
+    --wing-frac 0.1 --wing-scale 5 --field-split-i 20 22 --field-split-gi 1.0 --sfh-prior rw.json
+```
+
 ## Next steps
 
-* A PARSEC grid at 0.02 dex in log age and ~0.1 dex in [M/H] (a new
-  download from the CMD web service), so PARSEC can be compared with the
-  fine MIST grid on equal terms.
-* Use `--comp-shift -0.4` for this field until there are artificial-star tests.
-* The MS hump at i 21.5–22.5: free binary fraction and a crowding (blend) term.
-* A foreground model split into parts, or a TRILEGAL/Besançon template.
-* Then refit, with the random-walk prior, and repeat the comparison with
-  thestorm.
+* A background-galaxy / faint-field model in place of the template pieces
+  (TRILEGAL or Besançon for the MW, plus a galaxy count model).
+* Error wings from the data (repeat measurements or artificial stars)
+  instead of a 2-parameter fit; a magnitude-dependent wing fraction.
+* The old-population deficit vs thestorm: refit with BaSTI isochrones to
+  separate model physics from method.
+* HB: a mass-loss spread for PARSEC (`hb_spread` should work, since the
+  PARSEC HB grid has the same layout; untested).
+* Free IMF with the improved model (running).
