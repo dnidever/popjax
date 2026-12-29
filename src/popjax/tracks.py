@@ -40,7 +40,50 @@ MIST_ZAMS = 202
 
 
 def read_track_eep(filename, cols=TRACK_COLS):
-    """Read one MIST ``.track.eep`` file -> ``dict(initial_mass, Yinit, Zinit, feh, afe, vvcrit, **cols)``."""
+    """Read one MIST ``.track.eep`` file -> ``dict(initial_mass, Yinit, Zinit, feh, afe, vvcrit, **cols)``.
+
+    A MIST EEP track is the evolution of one initial mass, resampled onto
+    equivalent evolutionary points (one row per EEP, starting at EEP 1).
+    The header gives the initial composition, rotation and initial mass,
+    and a comment line gives the column names; the requested columns are
+    then read from the data rows.
+
+    Parameters
+    ----------
+    filename : str or path-like
+        Path to a MIST ``*.track.eep`` file.
+    cols : sequence of str, optional
+        Names of the track columns to read, as they appear in the file
+        header.  Default ``TRACK_COLS``: ``star_age`` [yr], ``star_mass``
+        (current mass) [Msun], ``log_L`` [log Lsun], ``log_Teff`` [log K],
+        ``log_g`` [log cgs], ``log_surf_z`` (log surface metal mass
+        fraction) and ``surface_h1`` (surface hydrogen mass fraction).
+
+    Returns
+    -------
+    track : dict
+        ``initial_mass`` [Msun], ``Yinit`` and ``Zinit`` (initial helium
+        and metal mass fractions), ``feh`` ([Fe/H] [dex]), ``afe``
+        ([alpha/Fe] [dex]) and ``vvcrit`` (v/vcrit) as floats, plus one
+        1-D array of length ``neep`` per name in ``cols``.  Row ``e`` is
+        MIST EEP ``e + 1``.
+
+    Raises
+    ------
+    ValueError
+        If no column-name line is found in the first 12 lines of the file.
+        A name in ``cols`` that is not in the file also raises
+        ``ValueError`` (from ``list.index``).
+
+    See Also
+    --------
+    TrackSet.from_dir : Read all the tracks of one set.
+
+    Examples
+    --------
+    >>> t = read_track_eep("00100M.track.eep")       # doctest: +SKIP
+    >>> t["initial_mass"], t["star_age"].shape       # doctest: +SKIP
+    """
     out = {}
     names = None
     with open(filename) as f:
@@ -67,6 +110,54 @@ class TrackSet:
 
     ``data[name]`` is (ntrack, maxeep), NaN beyond the end of each track;
     row ``e`` of a track is MIST EEP ``e + 1``.
+
+    A track set is the input to :func:`make_isochrones`: it holds every
+    initial mass of one composition as rectangular arrays, so that the
+    tracks can be compared at fixed EEP.  The tracks are sorted by
+    increasing initial mass on construction.  Tracks end at different
+    EEPs (low-mass stars do not evolve past the main sequence within the
+    age of the universe), so the arrays are padded with NaN.
+
+    Parameters
+    ----------
+    mass : array_like, shape (ntrack,)
+        Initial mass of each track [Msun].
+    data : dict of str -> array_like, shape (ntrack, maxeep)
+        Track columns (see :func:`read_track_eep` for names and units),
+        NaN past the end of each track.
+    nrow : array_like of int, shape (ntrack,)
+        Number of valid rows (EEPs) of each track.
+    feh : float
+        Initial [Fe/H] of the set [dex].
+    Yinit, Zinit : float
+        Initial helium and metal mass fractions.
+
+    Attributes
+    ----------
+    mass : numpy.ndarray, shape (ntrack,)
+        Initial masses [Msun], sorted ascending.
+    data : dict of str -> numpy.ndarray, shape (ntrack, maxeep)
+        Track columns, in the same (sorted) track order.
+    nrow : numpy.ndarray of int, shape (ntrack,)
+        Number of valid rows of each track.
+    feh, Yinit, Zinit : float
+        Initial composition.
+    maxeep : int
+        Length of the longest track (read-only property).
+    repaired_masses : list of float
+        Only on a set returned by :meth:`repaired` that replaced tracks:
+        the initial masses [Msun] of the replaced tracks.
+
+    See Also
+    --------
+    make_isochrones : Build isochrones from a track set.
+    interpolate_tracksets : Make a track set at a new [Fe/H].
+
+    Examples
+    --------
+    >>> ts = TrackSet.from_dir("MIST_v1.2_feh_m1.00_afe_p0.0_vvcrit0.4_EEPS")  # doctest: +SKIP
+    >>> ts.save("tracks_feh_m1.00.npz")                                          # doctest: +SKIP
+    >>> ts = TrackSet.load("tracks_feh_m1.00.npz").repaired()                    # doctest: +SKIP
     """
 
     def __init__(self, mass, data, nrow, feh, Yinit, Zinit):
@@ -78,10 +169,41 @@ class TrackSet:
 
     @property
     def maxeep(self):
+        """int: Number of rows (EEPs) of the longest track."""
         return int(self.nrow.max())
 
     @classmethod
     def from_dir(cls, trackdir, cols=TRACK_COLS):
+        """Read every ``*.track.eep`` file in a directory.
+
+        The directory should hold one MIST track set (one composition and
+        rotation), as unpacked from a MIST EEP-track tarball.  The
+        composition is taken from the first file.
+
+        Parameters
+        ----------
+        trackdir : str or path-like
+            Directory with the ``*.track.eep`` files.
+        cols : sequence of str, optional
+            Columns to read (see :func:`read_track_eep`).  Default
+            ``TRACK_COLS``.
+
+        Returns
+        -------
+        ts : TrackSet
+            The track set, sorted by initial mass.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the directory has no ``*.track.eep`` files.
+
+        Notes
+        -----
+        A full MIST v1.2 set is about 200 text files.  popjax reads a cached
+        copy instead, one ``.npz`` per [Fe/H], written with :meth:`save` and
+        read with :meth:`load`.
+        """
         files = sorted(glob.glob(os.path.join(trackdir, "*.track.eep")))
         if not files:
             raise FileNotFoundError(f"no .track.eep files in {trackdir}")
@@ -96,6 +218,17 @@ class TrackSet:
                    tr[0]["feh"], tr[0]["Yinit"], tr[0]["Zinit"])
 
     def save(self, filename):
+        """Save the track set to a NumPy ``.npz`` file.
+
+        The file is written to a temporary name and then renamed, so an
+        interrupted write never leaves a partial file under ``filename``.
+
+        Parameters
+        ----------
+        filename : str
+            Output file name, used as given (no extension is added; ``.npz``
+            is conventional).
+        """
         tmp = filename + ".tmp.npz"
         np.savez(tmp, mass=self.mass, nrow=self.nrow, feh=self.feh, Yinit=self.Yinit, Zinit=self.Zinit,
                  names=np.array(list(self.data)), **{"d_" + k: v for k, v in self.data.items()})
@@ -103,6 +236,18 @@ class TrackSet:
 
     @classmethod
     def load(cls, filename):
+        """Load a track set saved with :meth:`save`.
+
+        Parameters
+        ----------
+        filename : str or path-like
+            Path to the ``.npz`` file.
+
+        Returns
+        -------
+        ts : TrackSet
+            The track set.
+        """
         with np.load(filename) as f:
             data = {str(k): f["d_" + str(k)] for k in f["names"]}
             return cls(f["mass"], data, f["nrow"], f["feh"], f["Yinit"], f["Zinit"])
@@ -114,6 +259,31 @@ class TrackSet:
         out of order with a neighbor by more than ``tol`` (median over the MS
         rows both have) while its two neighbors are in order with each other.
         Physical near-ties (convective-core onset, massive stars) are < 0.05 dex.
+
+        This catches broken tracks in the MIST distribution, such as the
+        0.35 Msun track at [Fe/H] = +0.25 in v1.2, which evolves faster than
+        its heavier neighbor and folds the low-mass end of every isochrone
+        made from it back on itself.  The first and last tracks are never
+        flagged, because they have only one neighbor.
+
+        Parameters
+        ----------
+        tol : float, optional
+            Largest allowed age inversion [dex in log age].  Default 0.1.
+        rows : tuple of int, optional
+            ``(first, last)`` 0-based rows compared; the range is
+            ``first <= row < last``.  Default ``(201, 453)``: MIST EEP 202
+            (ZAMS) to EEP 453, just before the TAMS (EEP 454).  Pairs that
+            share fewer than 10 rows in this range are not compared.
+
+        Returns
+        -------
+        bad : list of int
+            Indices (into the mass-sorted tracks) of the bad tracks.
+
+        See Also
+        --------
+        repaired : Replace the bad tracks.
         """
         la = np.log10(self.data["star_age"])
 
@@ -129,7 +299,27 @@ class TrackSet:
         return bad
 
     def repaired(self, tol=0.1, rows=(201, 453)):
-        """Copy with bad tracks replaced by interpolation (linear in log mass) between their neighbors."""
+        """Copy with bad tracks replaced by interpolation (linear in log mass) between their neighbors.
+
+        Each track flagged by :meth:`bad_tracks` is replaced, row by row,
+        by interpolation between the tracks just below and just above it in
+        mass.  ``star_age`` and ``star_mass`` are interpolated in log; the
+        other columns linearly.  The new track is as long as the shorter of
+        its two neighbors.
+
+        Parameters
+        ----------
+        tol, rows
+            Passed to :meth:`bad_tracks`.
+
+        Returns
+        -------
+        ts : TrackSet
+            ``self`` itself (not a copy) if no track is bad.  Otherwise a
+            new track set with the replaced tracks, whose
+            ``repaired_masses`` attribute lists their initial masses
+            [Msun].
+        """
         bad = self.bad_tracks(tol, rows)
         if not bad:
             return self
@@ -150,7 +340,28 @@ class TrackSet:
         return out
 
     def surface_feh(self):
-        """Surface [Fe/H] from surface Z/X relative to the initial Z/X (diffusion, dredge-up)."""
+        """Surface [Fe/H] from surface Z/X relative to the initial Z/X (diffusion, dredge-up).
+
+        The surface metallicity changes along a track through atomic
+        diffusion on the main sequence and dredge-up on the giant branch.
+        It is computed as
+        ``feh + log10((Z_surf / X_surf) / (Zinit / Xinit))`` with
+        ``Xinit = 1 - Yinit - Zinit``, assuming the surface metal mixture
+        keeps its initial proportions.  The bolometric corrections depend
+        on it.
+
+        Returns
+        -------
+        feh_surf : numpy.ndarray, shape (ntrack, maxeep)
+            Surface [Fe/H] [dex].  Where the surface hydrogen fraction is
+            at most 1e-4 (H-free surfaces), or the value is not finite, the
+            initial ``feh`` is used instead.  NaN past the end of each
+            track.
+
+        Notes
+        -----
+        Requires the ``surface_h1`` and ``log_surf_z`` columns.
+        """
         zx0 = self.Zinit / (1.0 - self.Yinit - self.Zinit)
         h1 = self.data["surface_h1"]
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -160,7 +371,11 @@ class TrackSet:
 
 
 def _weights_np(x_nodes, x, method):
-    """numpy twin of popjax.isogrid._weights_1d: (indices (4,), weights (4,))."""
+    """numpy twin of popjax.isogrid._weights_1d: (indices (4,), weights (4,)).
+
+    ``method`` is "linear" or anything else for non-uniform Catmull-Rom
+    weights over the four nearest nodes; ``x`` is clipped to the node range.
+    """
     n = len(x_nodes)
     i = int(np.clip(np.searchsorted(x_nodes, x, side="right") - 1, 0, n - 2))
     x0, x1 = x_nodes[i], x_nodes[i + 1]
@@ -186,6 +401,43 @@ def interpolate_tracksets(tracksets, feh, method="cubic"):
     relative to the initial one).  ``method`` is "linear" or "cubic"
     (Catmull-Rom over the four nearest sets, as in the EEP grid).  The new
     track at each mass stops at the shortest of the tracks it uses.
+
+    This is the alternative to interpolating finished isochrones in [Fe/H]
+    (which :class:`popjax.isogrid.EEPGrid` does at fixed popjax EEP).
+    ``docs/isochrone_representation.md`` compares the two; neither wins
+    overall.  Each input set is repaired with :meth:`TrackSet.repaired`
+    before interpolating.
+
+    Parameters
+    ----------
+    tracksets : sequence of TrackSet
+        MIST track sets at different [Fe/H], all with the same initial
+        masses.  They need not be sorted.
+    feh : float
+        Target [Fe/H] [dex].  Values outside the range of the sets are
+        clipped to it (no extrapolation).
+    method : {"cubic", "linear"}, optional
+        Interpolation in [Fe/H].  Default "cubic".  Any value other than
+        "linear" gives the cubic weights.
+
+    Returns
+    -------
+    ts : TrackSet
+        Track set at ``feh`` with ``star_age``, ``star_mass``, ``log_L``,
+        ``log_Teff``, ``log_g``, ``surface_h1`` and ``log_surf_z``.  Its
+        ``Yinit`` is interpolated with the same weights, and
+        ``Zinit`` is ``10**`` the interpolated ``log10(Zinit)``.
+
+    Raises
+    ------
+    ValueError
+        If the track sets have different mass grids.
+
+    Examples
+    --------
+    >>> sets = [TrackSet.load(f) for f in files]           # doctest: +SKIP
+    >>> ts = interpolate_tracksets(sets, -1.25)            # doctest: +SKIP
+    >>> iso = make_isochrones(ts, [9.0, 10.0])             # doctest: +SKIP
     """
     tracksets = sorted((t.repaired() for t in tracksets), key=lambda t: t.feh)
     fehs = np.array([t.feh for t in tracksets])
@@ -199,6 +451,7 @@ def interpolate_tracksets(tracksets, feh, method="cubic"):
     ne = int(nrow.max())
 
     def comb(f):
+        """Weighted sum of ``f(trackset)`` over the sets used."""
         return sum(wk * f(tracksets[k])[:, :ne] for k, wk in use)
 
     data = {
@@ -230,6 +483,63 @@ def make_isochrones(ts: TrackSet, logages, nbisect=50, method="linear", track_id
     published MIST isochrones, median CMD offset < 0.1 mmag) or "pchip"
     (overshoots at the ZAMS kink, EEP 202, by up to ~0.08 mag).
     ``track_idx``: optional subset of tracks to use (for leave-out tests).
+
+    This follows MIST's own ``iso`` code (Dotter 2016).  At each EEP row,
+    the tracks that reach it give log age as a function of log initial
+    mass.  For each target age, the lowest-mass pair of neighboring tracks
+    that brackets it is found, and the initial mass with exactly that age is
+    located by bisection on the interpolated age-mass relation.  The other
+    quantities are then interpolated at that mass.  An EEP gives no point
+    if fewer than two tracks reach it or no pair brackets the age.
+
+    Because the 0.1 Msun track is the lightest, the first integer EEP with
+    a solution jumps in mass from one age to the next.  The low-mass end is
+    therefore also anchored on the 0.1 Msun track itself, at the fractional
+    EEP where it has the target age; this is returned separately under
+    ``lowend`` and merged in by :func:`iso_columns`.
+
+    Parameters
+    ----------
+    ts : TrackSet
+        Tracks of one composition (preferably :meth:`TrackSet.repaired`).
+    logages : float or array_like, shape (nage,)
+        Target ages, log10(age / yr).
+    nbisect : int, optional
+        Number of bisection steps for the initial mass.  Default 50.
+    method : {"linear", "pchip", "hybrid"}, optional
+        Interpolation in log initial mass.  "linear" (default) and "pchip"
+        are described above; "hybrid" uses PCHIP for the age-mass relation
+        only and linear interpolation for the other quantities.
+    track_idx : array_like of int, optional
+        Indices of the tracks to use.  Default None (all tracks).
+
+    Returns
+    -------
+    iso : dict
+        ``initial_mass`` and ``star_mass`` [Msun], ``log_L`` [log Lsun],
+        ``log_Teff`` [log K], ``log_g`` [log cgs] and ``feh_surf`` (surface
+        [Fe/H], see :meth:`TrackSet.surface_feh`) [dex], each of shape
+        ``(nage, maxeep)``; ``eep``, shape ``(maxeep,)``, the 1-based MIST
+        EEP of each column; and ``lowend``, a dict with the same quantity
+        keys plus ``eep`` (fractional), each of shape ``(nage,)``, for the
+        point on the lowest-mass track (NaN where the target age is outside
+        that track's age range).
+
+    Raises
+    ------
+    ValueError
+        If ``method`` is not one of the allowed values.
+
+    See Also
+    --------
+    iso_columns : Extract one isochrone, ordered by EEP.
+    build_eep_grid_tracks : Build a popjax EEP grid from track sets.
+
+    Examples
+    --------
+    >>> ts = TrackSet.load("tracks_feh_m1.00.npz").repaired()  # doctest: +SKIP
+    >>> iso = make_isochrones(ts, np.arange(9.0, 10.01, 0.01))  # doctest: +SKIP
+    >>> c = iso_columns(iso, 0)                                 # doctest: +SKIP
     """
     from scipy.interpolate import interp1d
 
@@ -237,6 +547,7 @@ def make_isochrones(ts: TrackSet, logages, nbisect=50, method="linear", track_id
         raise ValueError(method)
 
     def interp(x, y, age=False):
+        """1-D interpolator in log mass for ``method`` (``age`` marks the age-mass relation)."""
         if method == "pchip" or (method == "hybrid" and age):
             return PchipInterpolator(x, y)
         return interp1d(x, y, assume_sorted=True)
@@ -301,13 +612,52 @@ def make_isochrones(ts: TrackSet, logages, nbisect=50, method="linear", track_id
 
 
 def mist_phase_from_eep(eep):
-    """MIST phase code by primary-EEP interval (-1 PMS, 0 MS, 2 post-MS/RGB, 3 CHeB and later)."""
+    """MIST phase code by primary-EEP interval (-1 PMS, 0 MS, 2 post-MS/RGB, 3 CHeB and later).
+
+    The codes follow the MIST ``phase`` column, which isochrones built from
+    tracks do not have.  The intervals are: EEP < 202 (ZAMS) is -1, EEP <
+    454 (TAMS) is 0, EEP < 606 (through the RGB tip, EEP 605) is 2, and
+    later EEPs are 3.
+
+    Parameters
+    ----------
+    eep : array_like
+        MIST EEP numbers (1-based; may be fractional).
+
+    Returns
+    -------
+    phase : numpy.ndarray of int
+        Phase code for each EEP, same shape as ``eep``.
+    """
     eep = np.asarray(eep)
     return np.select([eep < MIST_ZAMS, eep < MIST_TAMS, eep < MIST_RGBTIP + 1], [-1, 0, 2], 3)
 
 
 def iso_columns(iso, i):
-    """Pull isochrone i (valid EEPs only) out of make_isochrones output, ordered by EEP."""
+    """Pull isochrone i (valid EEPs only) out of make_isochrones output, ordered by EEP.
+
+    Only the EEPs with a solution are kept.  The ``lowend`` point on the
+    lowest-mass track is prepended when it exists, lies at least 1e-3
+    EEP before the first point, and has a lower initial mass.  A MIST-like
+    ``phase`` column is added with :func:`mist_phase_from_eep`, so the
+    result can go through :func:`popjax.mist.mist_labels` and
+    :func:`popjax.eep.iso_to_eep`.
+
+    Parameters
+    ----------
+    iso : dict
+        Output of :func:`make_isochrones`.
+    i : int
+        Index of the age in the ``logages`` passed to
+        :func:`make_isochrones`.
+
+    Returns
+    -------
+    columns : dict of str -> numpy.ndarray, shape (npoint,)
+        ``initial_mass``, ``star_mass``, ``log_L``, ``log_Teff``,
+        ``log_g``, ``feh_surf``, ``eep`` (float) and ``phase``, ordered by
+        EEP.
+    """
     ok = np.isfinite(iso["initial_mass"][i])
     c = {k: v[i][ok] for k, v in iso.items() if k not in ("eep", "lowend")}
     c["eep"] = iso["eep"][ok].astype(float)
@@ -329,6 +679,53 @@ def build_eep_grid_tracks(tracksets, logages, segments=PARSEC_SEGMENTS, method="
     initial [Fe/H]), which the bolometric corrections need.
     Returns the same dict layout as :func:`popjax.mist.build_eep_grid_mist`,
     plus ``ok`` (na, nm) flags for nodes that could be resampled.
+
+    For each track set, isochrones are built at every age with
+    :func:`make_isochrones`, labeled with :func:`popjax.mist.mist_labels`
+    and resampled onto popjax EEPs with :func:`popjax.eep.iso_to_eep`.
+    An isochrone that cannot be labeled or resampled is skipped (its
+    values stay NaN, ``ok`` is False) and the reason is recorded in
+    ``notes``.  Unlike the published MIST isochrones, this works at any
+    set of ages, which matters around the RGB phase transition.
+
+    Parameters
+    ----------
+    tracksets : sequence of TrackSet
+        One MIST track set per [Fe/H] (any order; they are sorted).
+    logages : array_like, shape (na,)
+        Ages of the grid, log10(age / yr).
+    segments : tuple, optional
+        EEP segment layout, ``((labels, npoints), ...)``.  Default
+        ``PARSEC_SEGMENTS``.  A layout with more than three segments is
+        labeled with ``hb=True`` in :func:`popjax.mist.mist_labels`.
+    method : {"linear", "pchip", "hybrid"}, optional
+        Mass interpolation passed to :func:`make_isochrones`.  Default
+        "linear".
+    repair : bool, optional
+        If True (default), replace broken tracks first with
+        :meth:`TrackSet.repaired`.
+
+    Returns
+    -------
+    grid : dict
+        ``logage`` (na,) and ``mh`` (nm,) [dex], the grid axes;
+        ``values`` (na, nm, neep, nq), the stored quantities, NaN where a
+        node failed; ``ok`` (na, nm) bool; ``notes``, a list of
+        ``(logage, feh, message)`` for the failed nodes; ``quantities``,
+        the names of the last axis of ``values`` (QUANTITIES plus
+        ``dFeH``); ``repaired``, a dict mapping each [Fe/H] to the list of
+        repaired track masses [Msun]; and ``segments``, the number of EEPs
+        in each segment.  ``neep`` is the sum of the segment lengths plus 1.
+
+    See Also
+    --------
+    popjax.isogrid.EEPGrid : Interpolates the grid.
+    make_isochrones : Builds the isochrones at one [Fe/H].
+
+    Examples
+    --------
+    >>> sets = [TrackSet.load(f) for f in files]                       # doctest: +SKIP
+    >>> grid = build_eep_grid_tracks(sets, np.arange(7.0, 10.201, 0.01))  # doctest: +SKIP
     """
     tracksets = sorted(tracksets, key=lambda t: t.feh)
     if repair:

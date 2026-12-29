@@ -33,17 +33,67 @@ from scipy.special import erf
 
 
 def _cic_1d(u, n):
-    """Lower index and upper weight for continuous cell coordinate u (cell centers at 0..n-1)."""
+    """Lower index and upper weight for continuous cell coordinate u (cell centers at 0..n-1).
+
+    ``n`` is not used; out-of-range indices are handled by the caller.
+    """
     i0 = jnp.floor(u)
     t = u - i0
     return i0.astype(jnp.int32), t
 
 
 def deposit_cic(a, b, w, a0, b0, step, na, nb):
-    """Bilinear deposition of weights ``w`` at (a, b) on an (na, nb) grid.
+    """Bilinear (cloud-in-cell) deposition of weighted points on a 2-D grid.
 
+    Each point's weight is shared among the four cells whose centers
+    surround it, with bilinear weights, so the deposited grid is a
+    continuous, piecewise-linear function of the point positions.  This is
+    what makes the expected Hess diagram differentiable with respect to
+    anything that moves the points (distance modulus, extinction, zero
+    points); a nearest-cell histogram would be piecewise constant, with zero
+    gradient almost everywhere.  The total weight is conserved for points
+    well inside the grid.
+
+    Parameters
+    ----------
+    a : array_like
+        Positions along the first axis, here the true blue-band magnitude A
+        [mag].  Any shape; it is flattened.
+    b : array_like
+        Positions along the second axis, the true red-band magnitude B
+        [mag], same size as ``a``.
+    w : array_like
+        Weights (e.g. expected numbers of stars), same size as ``a``.  The
+        output has ``w.dtype``.
+    a0, b0 : float
+        Lower edges of the grid along each axis [mag].
+    step : float
+        Cell size, the same on both axes [mag].
+    na, nb : int
+        Number of cells along each axis.
+
+    Returns
+    -------
+    jax.Array, shape ``(na, nb)``
+        Deposited weight per cell.
+
+    See Also
+    --------
+    Response.hess : Deposition followed by the observational response.
+
+    Notes
+    -----
     Cell (i, j) has center (a0 + (i + 0.5) step, b0 + (j + 0.5) step).
-    Points outside the grid lose their weight (smoothly over the edge cell).
+    Points outside the grid lose their weight (smoothly over the edge cell):
+    the shares that would fall on cells outside the grid are dropped.  The
+    function is linear in ``w``.
+
+    Examples
+    --------
+    >>> import jax.numpy as jnp
+    >>> from popjax.hess import deposit_cic
+    >>> H = deposit_cic(jnp.array([20.03]), jnp.array([19.51]), jnp.array([1.0]),
+    ...                 a0=19.0, b0=19.0, step=0.02, na=100, nb=100)
     """
     ua = (a - a0) / step - 0.5
     ub = (b - b0) / step - 0.5
@@ -68,6 +118,80 @@ class HessGrid:
     (``"red"`` or ``"blue"``).  ``step`` is the fine-grid spacing in mag;
     ``pad`` extends the fine grid beyond the Hess limits so stars scattered in
     from outside are counted.
+
+    A ``HessGrid`` defines two grids.  The *Hess bins* are the hard
+    (color, magnitude) bins in which the data are counted and the model is
+    compared with them.  The *fine grid* is a square grid in the two true
+    magnitudes A (blue band) and B (red band), on which the model points are
+    deposited and the photometric errors are applied: because the errors in
+    the two bands are independent, the error kernel is separable on this
+    grid, whereas in (color, magnitude) the errors are correlated.  The fine
+    grid covers the region of (A, B) that maps into the Hess limits, plus
+    ``pad`` mag on every side.
+
+    Parameters
+    ----------
+    color_range : tuple of float
+        ``(cmin, cmax)``, color limits of the Hess diagram [mag].
+    dcolor : float
+        Width of the color bins [mag].
+    mag_range : tuple of float
+        ``(mmin, mmax)``, magnitude limits of the Hess diagram [mag].
+    dmag : float
+        Height of the magnitude bins [mag].
+    blue : str, optional
+        Name of the blue band (A), as used in the BC tables / isochrones.
+        Default ``"DECam_g"``.
+    red : str, optional
+        Name of the red band (B).  Default ``"DECam_i"``.
+    mag_band : {"red", "blue"}, optional
+        Which band is the Hess-diagram magnitude axis.  Default ``"red"``.
+        Any value other than ``"red"`` is treated as ``"blue"``.
+    step : float, optional
+        Fine-grid cell size in A and B [mag].  Default 0.02.  It should be
+        small compared with the Hess bins and with the photometric errors.
+    pad : float, optional
+        Margin [mag] by which the fine grid extends beyond the region that
+        maps into the Hess limits, so that stars scattered into the Hess
+        diagram from outside it are included.  Default 1.0.
+
+    Attributes
+    ----------
+    color_edges : ndarray, shape ``(nc + 1,)``
+        Color bin edges [mag]: ``color_range[0]`` in steps of ``dcolor`` up
+        to ``color_range[1]`` (within half a bin).
+    mag_edges : ndarray, shape ``(nm + 1,)``
+        Magnitude bin edges [mag], built the same way from ``mag_range`` and
+        ``dmag``.
+    a0 : float
+        Lower edge of the fine grid in A [mag].
+    b0 : float
+        Lower edge of the fine grid in B [mag].
+    na : int
+        Number of fine cells in A.
+    nb : int
+        Number of fine cells in B.
+
+    See Also
+    --------
+    Response : Completeness, errors and re-binning on this grid.
+
+    Notes
+    -----
+    With ``mag_band="red"`` the Hess axes are (A - B, B), so the fine grid
+    spans ``B`` in ``[mmin - pad, mmax + pad]`` and ``A`` in
+    ``[mmin + cmin - pad, mmax + cmax + pad]`` (using the actual outer bin
+    edges).  With ``mag_band="blue"`` the axes are (A - B, A), and ``A``
+    spans ``[mmin - pad, mmax + pad]``, ``B`` spans
+    ``[mmin - cmax - pad, mmax - cmin + pad]``.  ``na`` and ``nb`` are
+    rounded up, so the fine grid may extend slightly beyond these limits.
+
+    Examples
+    --------
+    >>> from popjax.hess import HessGrid
+    >>> hg = HessGrid(color_range=(-0.5, 2.0), dcolor=0.05, mag_range=(16.0, 26.5), dmag=0.1,
+    ...               blue="DECam_g", red="DECam_i", step=0.02, pad=1.0)
+    >>> nc, nm = hg.shape
     """
     color_range: tuple
     dcolor: float
@@ -98,14 +222,17 @@ class HessGrid:
 
     @property
     def shape(self):
+        """tuple of int: ``(nc, nm)``, the number of color and magnitude bins."""
         return (len(self.color_edges) - 1, len(self.mag_edges) - 1)
 
     @property
     def a_centers(self):
+        """ndarray, shape ``(na,)``: fine-grid cell centers in A (blue band) [mag]."""
         return self.a0 + (np.arange(self.na) + 0.5) * self.step
 
     @property
     def b_centers(self):
+        """ndarray, shape ``(nb,)``: fine-grid cell centers in B (red band) [mag]."""
         return self.b0 + (np.arange(self.nb) + 0.5) * self.step
 
     def color_mag(self, A, B):
@@ -133,7 +260,29 @@ class HessGrid:
     colour_mag = color_mag
 
     def bin_data(self, A, B):
-        """Histogram observed stars (true observed mags A, B) on the Hess bins."""
+        """Histogram observed stars (true observed mags A, B) on the Hess bins.
+
+        This gives the data counts to compare with the model from
+        :meth:`Response.apply` / :meth:`Response.hess`, on exactly the same
+        bins.
+
+        Parameters
+        ----------
+        A : array_like, shape ``(nstar,)``
+            Observed magnitudes in the blue band [mag].
+        B : array_like, shape ``(nstar,)``
+            Observed magnitudes in the red band [mag].
+
+        Returns
+        -------
+        ndarray, shape ``(nc, nm)``
+            Number of stars per (color, magnitude) bin, as floats.
+
+        Notes
+        -----
+        Uses ``np.histogram2d``: stars outside the Hess limits are dropped,
+        and the last bin along each axis includes its upper edge.
+        """
         c, m = self.color_mag(np.asarray(A), np.asarray(B))
         h, _, _ = np.histogram2d(c, m, [self.color_edges, self.mag_edges])
         return h
@@ -144,7 +293,54 @@ def gaussian_response(centers, step, sigma, bias=None, wing_frac=0.0, wing_scale
 
     ``wing_frac`` > 0 makes it a two-Gaussian mixture: a fraction wing_frac of
     stars has sigma * wing_scale (broad non-Gaussian wings, e.g. from blends
-    and bad measurements at the faint end)."""
+    and bad measurements at the faint end).
+
+    This is the 1-D photometric-error kernel of one band on the fine grid.
+    Column ``k`` is the distribution of the observed magnitude of a star
+    whose true magnitude is ``centers[k]``, integrated exactly (with error
+    functions) over each observed fine cell, so it does not depend on how
+    finely the Gaussian is sampled.  Multiplying a vector of true counts by
+    ``R`` gives the expected observed counts.
+
+    Parameters
+    ----------
+    centers : array_like, shape ``(n,)``
+        Fine-grid cell centers [mag] (both the true and the observed grid).
+    step : float
+        Fine-grid cell size [mag].
+    sigma : callable
+        ``sigma(m) -> array``: Gaussian 1-sigma error [mag] as a function of
+        the true magnitude, called with a float ndarray of shape ``(n,)``
+        and returning values broadcastable to it.  Values are floored at
+        1e-4 mag.
+    bias : callable or None, optional
+        ``bias(m) -> array``: mean offset of the observed from the true
+        magnitude (observed - true) [mag] as a function of the true
+        magnitude, called like ``sigma``.  Default None (no bias).
+    wing_frac : float, optional
+        Fraction of stars, in [0, 1], drawn from the broad component.
+        Default 0 (pure Gaussian).
+    wing_scale : float, optional
+        Width of the broad component in units of ``sigma``.  Default 3.
+
+    Returns
+    -------
+    ndarray, shape ``(n, n)``
+        ``R[k', k]``, observed cell x true cell.  Column sums are 1 except
+        where the error distribution extends beyond the grid, whose
+        probability is lost.
+
+    See Also
+    --------
+    Response.gaussian : Builds both bands' kernels and the completeness.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from popjax.hess import gaussian_response
+    >>> x = 18.0 + 0.02 * (np.arange(200) + 0.5)
+    >>> R = gaussian_response(x, 0.02, lambda m: 0.01 + 0.0 * m)
+    """
     x = np.asarray(centers, float)
     s = np.maximum(np.asarray(sigma(x), float), 1e-4)
     mu = x + (0.0 if bias is None else np.asarray(bias(x), float))
@@ -152,6 +348,7 @@ def gaussian_response(centers, step, sigma, bias=None, wing_frac=0.0, wing_scale
     hi = (x + 0.5 * step)[:, None]
 
     def cell(sd):
+        """Probability of each observed cell for every true center, for widths ``sd``."""
         return 0.5 * (erf((hi - mu[None, :]) / (np.sqrt(2) * sd[None, :])) - erf((lo - mu[None, :]) / (np.sqrt(2) * sd[None, :])))
     p = cell(s)
     if wing_frac > 0:
@@ -161,7 +358,65 @@ def gaussian_response(centers, step, sigma, bias=None, wing_frac=0.0, wing_scale
 
 @dataclass
 class Response:
-    """Completeness x per-band error kernels x re-binning, for one HessGrid."""
+    """Completeness x per-band error kernels x re-binning, for one HessGrid.
+
+    A ``Response`` maps a grid of expected counts in the *true* fine
+    (A, B) magnitudes to expected counts in the *observed* Hess bins.  It
+    applies, in order, (1) completeness, cell by cell on the true grid,
+    (2) the photometric errors as two separable 1-D kernels,
+    ``X = RA @ H @ RB.T``, and (3) an exact-area re-binning of the observed
+    fine grid onto the Hess bins.  Every step is linear in the counts, so
+    the response can be applied to a total model or to one basis diagram per
+    SFH component.
+
+    Usually built with :meth:`gaussian`.  The constructor takes the
+    matrices directly, so kernels measured from artificial-star tests can be
+    used instead (they must have the same shapes and meaning).
+
+    Parameters
+    ----------
+    grid : HessGrid
+        The Hess bins and fine grid.
+    RA : jax.Array, shape ``(na, na)``
+        Error kernel of the blue band, ``RA[k', k]`` = probability that a
+        star with true A in fine cell ``k`` is observed in cell ``k'``.
+    RB : jax.Array, shape ``(nb, nb)``
+        The same for the red band.
+    comp : jax.Array, shape ``(na, nb)``
+        Completeness (detection probability, 0-1) on the true fine grid.
+    rebin_rows : jax.Array, shape ``(nnz,)``
+        Flattened fine-cell index ``i * nb + j`` of each re-binning entry.
+    rebin_cols : jax.Array, shape ``(nnz,)``
+        Flattened Hess-bin index ``ic * nm + im`` of each entry.
+    rebin_w : jax.Array, shape ``(nnz,)``
+        Fraction of the fine cell's area that lies in that Hess bin.
+
+    Attributes
+    ----------
+    grid, RA, RB, comp, rebin_rows, rebin_cols, rebin_w
+        As above.  ``rebin_*`` form a fixed sparse (fine cell -> Hess bin)
+        matrix; fine-cell area outside the Hess limits has no entry.
+
+    See Also
+    --------
+    HessGrid : Defines the bins and the fine grid.
+    gaussian_response : The 1-D Gaussian error kernels.
+
+    Notes
+    -----
+    ``Response`` is registered as a JAX pytree: the arrays are leaves and
+    ``grid`` is static auxiliary data.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from popjax.hess import HessGrid, Response
+    >>> hg = HessGrid(color_range=(-0.5, 2.0), dcolor=0.05, mag_range=(16.0, 24.0), dmag=0.1)
+    >>> sig = lambda m: 0.01 + 0.2 * np.exp(np.asarray(m) - 24.0)
+    >>> comp = lambda m: 1.0 / (1.0 + np.exp(2.63 * (np.asarray(m) - 24.0)))
+    >>> R = Response.gaussian(hg, sig, sig, comp_blue=comp, comp_red=comp)
+    >>> model = R.hess(A, B, w)  # doctest: +SKIP
+    """
     grid: HessGrid
     RA: jnp.ndarray            # (na, na) observed x true
     RB: jnp.ndarray            # (nb, nb)
@@ -174,7 +429,63 @@ class Response:
     def gaussian(cls, grid: HessGrid, sigma_blue, sigma_red, comp_blue=None, comp_red=None, comp2d=None,
                  bias_blue=None, bias_red=None, wing_frac=0.0, wing_scale=3.0, dtype=jnp.float32):
         """Gaussian errors sigma_band(true mag), completeness comp_band(true mag) (or comp2d(A, B)).
-        ``wing_frac``/``wing_scale``: optional broad error component (see gaussian_response)."""
+
+        ``wing_frac``/``wing_scale``: optional broad error component (see
+        gaussian_response).
+
+        Builds a :class:`Response` for magnitude-dependent Gaussian errors
+        (optionally biased and with broad wings) and a completeness given as
+        functions of the true magnitudes.  All callables are evaluated once,
+        here, on the fine-grid cell centers, with NumPy arrays.
+
+        Parameters
+        ----------
+        grid : HessGrid
+            The Hess bins and fine grid.
+        sigma_blue : callable
+            ``sigma_blue(m) -> array``: 1-sigma error [mag] of the blue band
+            as a function of the true blue magnitude, called with
+            ``grid.a_centers`` (shape ``(na,)``).
+        sigma_red : callable
+            ``sigma_red(m) -> array``: the same for the red band, called with
+            ``grid.b_centers`` (shape ``(nb,)``).
+        comp_blue : callable or None, optional
+            ``comp_blue(m) -> array``: completeness (0-1) as a function of
+            the true blue magnitude.  None (default) means 1.
+        comp_red : callable or None, optional
+            ``comp_red(m) -> array``: the same for the red band.  None
+            (default) means 1.  The total completeness is
+            ``comp_blue(A) * comp_red(B)``.
+        comp2d : callable or None, optional
+            ``comp2d(A, B) -> array``: a 2-D completeness map, called with
+            ``A`` of shape ``(na, 1)`` and ``B`` of shape ``(1, nb)`` and
+            returning shape ``(na, nb)``.  If given, it replaces
+            ``comp_blue`` and ``comp_red``.  Use it when the detection in one
+            band depends on the other.
+        bias_blue : callable or None, optional
+            ``bias_blue(m) -> array``: mean offset observed - true [mag] of
+            the blue band as a function of the true blue magnitude.  None
+            (default) means no bias.
+        bias_red : callable or None, optional
+            The same for the red band.
+        wing_frac : float, optional
+            Fraction of stars, in [0, 1], with errors ``wing_scale`` times
+            larger (both bands).  Default 0.
+        wing_scale : float, optional
+            Width of the broad error component in units of sigma.  Default 3.
+        dtype : jax dtype, optional
+            Float type of ``RA``, ``RB``, ``comp`` and ``rebin_w``.  Default
+            ``jnp.float32``.
+
+        Returns
+        -------
+        Response
+            The response for ``grid``.
+
+        See Also
+        --------
+        gaussian_response : The 1-D kernel used for each band.
+        """
         A, B = grid.a_centers, grid.b_centers
         RA = gaussian_response(A, grid.step, sigma_blue, bias_blue, wing_frac, wing_scale)
         RB = gaussian_response(B, grid.step, sigma_red, bias_red, wing_frac, wing_scale)
@@ -196,6 +507,9 @@ class Response:
         to the Hess bin containing its center (hard bins, like the data), and
         the fractions are merged into a sparse (cell, bin, weight) list.
         Sub-cells outside the Hess limits are dropped.
+
+        Returns ``(rows, cols, w)``: int32 flattened fine-cell and Hess-bin
+        indices and float area fractions (multiples of ``1 / nsub**2``).
         """
         nc, nm = grid.shape
         off = ((np.arange(nsub) + 0.5) / nsub - 0.5) * grid.step
@@ -213,7 +527,23 @@ class Response:
         return (u // (nc * nm)).astype(np.int32), (u % (nc * nm)).astype(np.int32), cnt / nsub ** 2
 
     def apply(self, H):
-        """True fine grid (na, nb) -> expected Hess counts (nc, nm)."""
+        """True fine grid (na, nb) -> expected Hess counts (nc, nm).
+
+        Applies completeness, the two error kernels and the re-binning:
+        ``X = RA @ (H * comp) @ RB.T``, then sums ``X`` into the Hess bins
+        with the area fractions.
+
+        Parameters
+        ----------
+        H : jax.Array, shape ``(na, nb)``
+            Expected counts on the true fine (A, B) grid, e.g. from
+            :func:`deposit_cic`.
+
+        Returns
+        -------
+        jax.Array, shape ``(nc, nm)``
+            Expected counts in the observed Hess bins (``grid.shape``).
+        """
         X = self.RA @ (H * self.comp) @ self.RB.T
         x = X.ravel()
         nc, nm = self.grid.shape
@@ -221,17 +551,39 @@ class Response:
         return out.reshape(nc, nm)
 
     def hess(self, A, B, w):
-        """Points with true mags (A, B) and weights w -> expected Hess counts."""
+        """Points with true mags (A, B) and weights w -> expected Hess counts.
+
+        Deposits the points on the fine grid with :func:`deposit_cic` and
+        applies :meth:`apply`.  Differentiable with respect to ``A``, ``B``
+        and ``w``.
+
+        Parameters
+        ----------
+        A : jax.Array
+            True (error-free) blue-band magnitudes [mag], any shape
+            (flattened), including distance and extinction.
+        B : jax.Array
+            True red-band magnitudes [mag], same size as ``A``.
+        w : jax.Array
+            Expected number of stars at each point, same size as ``A``.
+
+        Returns
+        -------
+        jax.Array, shape ``(nc, nm)``
+            Expected counts in the observed Hess bins.
+        """
         g = self.grid
         H = deposit_cic(A, B, w, g.a0, g.b0, g.step, g.na, g.nb)
         return self.apply(H)
 
 
 def _flatten(r):
+    """Pytree flatten: arrays as leaves, the HessGrid as static aux data."""
     return (r.RA, r.RB, r.comp, r.rebin_rows, r.rebin_cols, r.rebin_w), r.grid
 
 
 def _unflatten(grid, ch):
+    """Pytree unflatten: rebuild a Response from its grid and arrays."""
     return Response(grid, *ch)
 
 
@@ -240,13 +592,62 @@ jax.tree_util.register_pytree_node(Response, _flatten, _unflatten)
 
 # ---------------------------------------------------------------- likelihoods
 def poisson_lnlike(model, data, floor=1e-12):
-    """Poisson log-likelihood up to a data-only constant: sum(n ln m - m)."""
+    """Poisson log-likelihood up to a data-only constant: sum(n ln m - m).
+
+    The log of the probability of the observed counts given the model,
+    summed over all Hess bins, without the ``-ln(n!)`` term (which does not
+    depend on the model).  Maximize it (or sample it) to fit the model.
+
+    Parameters
+    ----------
+    model : jax.Array
+        Expected counts per bin, e.g. shape ``(nc, nm)``.
+    data : array_like
+        Observed counts per bin, same shape as ``model``.
+    floor : float, optional
+        Model values are clipped below at ``floor`` before the log, so empty
+        model bins do not give ``-inf``.  Default 1e-12.
+
+    Returns
+    -------
+    jax.Array
+        Scalar log-likelihood.
+
+    See Also
+    --------
+    poisson_lr : The equivalent likelihood-ratio statistic.
+    """
     m = jnp.maximum(model, floor)
     return jnp.sum(data * jnp.log(m) - m)
 
 
 def poisson_lr(model, data, floor=1e-12):
-    """Dolphin (2002) Poisson likelihood-ratio statistic, 2 sum(m - n + n ln(n/m)); 0 for a perfect model."""
+    """Dolphin (2002) Poisson likelihood-ratio statistic, 2 sum(m - n + n ln(n/m)); 0 for a perfect model.
+
+    This equals ``-2 * poisson_lnlike(model, data)`` plus a constant that
+    depends only on the data, so minimizing it is the same as maximizing the
+    Poisson likelihood.  Its value is a goodness-of-fit measure: it is zero
+    when ``model == data`` and behaves like a chi-square for large counts.
+    Bins with ``n = 0`` contribute ``2 m``.
+
+    Parameters
+    ----------
+    model : jax.Array
+        Expected counts per bin, e.g. shape ``(nc, nm)``.
+    data : array_like
+        Observed counts per bin, same shape as ``model``.
+    floor : float, optional
+        Model values are clipped below at ``floor``.  Default 1e-12.
+
+    Returns
+    -------
+    jax.Array
+        Scalar statistic (>= 0).
+
+    See Also
+    --------
+    poisson_lnlike : The Poisson log-likelihood.
+    """
     m = jnp.maximum(model, floor)
     nlog = jnp.where(data > 0, data * jnp.log(jnp.where(data > 0, data, 1.0) / m), 0.0)
     return 2.0 * jnp.sum(m - data + nlog)

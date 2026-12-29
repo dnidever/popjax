@@ -10,7 +10,7 @@ from popjax.fit import Posterior, map_fit, nuts, em_masses, _rhat, _ess, BasisEx
 
 class ToyModel:
     """Gaussian blobs on a 30x40 grid whose positions shift with dmod (+ av)
-    and colours with av; alpha and fb scale the blobs' amplitudes smoothly."""
+    and colors with av; alpha and fb scale the blobs' amplitudes smoothly."""
 
     def __init__(self, ncomp=3):
         self.x = jnp.arange(30.0)[:, None]
@@ -22,7 +22,7 @@ class ToyModel:
     def basis(self, p):
         dm, av = p["dmod"], p["av"]
         zp = jnp.asarray(p.get("zp", jnp.zeros(2)))
-        cs = 6.0 * (zp[0] - zp[1])               # zero points: colour shift (x only) ...
+        cs = 6.0 * (zp[0] - zp[1])               # zero points: color shift (x only) ...
         dm = dm + zp[1]                          # ... and the red band moves like distance
         amp = jnp.exp(0.3 * (p["alpha"][1] - 2.3) + 0.5 * (p["fb"] - 0.3))
 

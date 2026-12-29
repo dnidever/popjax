@@ -176,7 +176,7 @@ What the numbers say:
   makes the upper limits of empty boxes a little conservative. The other
   nonlinear parameters are within ~1σ of nominal coverage.
 
-### Sampler behaviour and timing
+### Sampler behavior and timing
 
 Fraction-prior run, 4 chains × (400 warmup + 600 draws), max tree depth 8,
 one A40 per mock (min / median / max over mocks):
@@ -283,10 +283,10 @@ leapfrogs come from the posterior's geometry, not from the preconditioner
   the Laplace sd to within 4%.
 * The ln masses of small boxes (0.1–2% of the total) are strongly left-skewed
   (skew down to −2.9, kurtosis up to 11), 1.5–2.3× wider than Laplace. A box
-  can trade its stars with a neighbour down to zero mass.
+  can trade its stars with a neighbor down to zero mass.
 * In coordinates whitened by the posterior covariance, the Hessian at
   typical draws has median eigenvalue ≈ 1 but largest ≈ 120–200. Its
-  stiffest directions are always small boxes, often neighbour contrasts (one
+  stiffest directions are always small boxes, often neighbor contrasts (one
   box against the two next to it in age). That limits the step size to
   ~0.06–0.09.
 
@@ -300,7 +300,7 @@ Tried and rejected:
 * target acceptance 0.8: 20% fewer leapfrogs, but divergences.
 
 The remaining fix is in the model, not the sampler: a prior that couples
-neighbouring boxes (or lets empty boxes be exactly empty).
+neighboring boxes (or lets empty boxes be exactly empty).
 
 ## alpha₁ calibration checks
 
@@ -346,18 +346,18 @@ post = Posterior(model, data, start, sfh_prior=dict(dirichlet_a=0.3))
 ```
 
 * **Random walk** (`order` 1 or 2). ln SFR_k = ln m_k − ln Δt_k, with Δt_k
-  the linear age width. Differences of order 1 or 2 between neighbouring age
+  the linear age width. Differences of order 1 or 2 between neighboring age
   bins at each [Fe/H] are Gaussian (`sigma`) or Student-t (`nu`). `feh_sigma`
-  adds a Gaussian step between neighbouring [Fe/H] at the same age. With
+  adds a Gaussian step between neighboring [Fe/H] at the same age. With
   `sigma_scale` the width is sampled (theta gains `sfh_lnsigma`, half-normal
-  prior on sigma, centred parametrization). The ln-fraction prior stays on
+  prior on sigma, centered parametrization). The ln-fraction prior stays on
   as a weak anchor of the level.
 * **Dirichlet(a)** replaces the ln-normal fraction prior: ln p = a Σ ln f_k,
-  flat in ln total mass (the iid Gamma(a) masses with the total marginalised).
+  flat in ln total mass (the iid Gamma(a) masses with the total marginalized).
   An empty box's posterior is then ∝ f^a e^(−N f): it carries ~a expected
   stars, against ~0.8 under the default prior (whose slope at the
   one-star level is (ln f0 − ln f)/σ² ≈ 0.8). a < 1 lets boxes be empty.
-  We chose it over a (regularised) horseshoe because it has a closed form
+  We chose it over a (regularized) horseshoe because it has a closed form
   and adds no parameters. A horseshoe needs one local scale per box (63 more
   parameters, with funnels), which defeats the fast fitter's linear-mass
   structure.
@@ -402,7 +402,7 @@ and the age SFH coverage is the fraction of bins whose truth lies inside the
 
 **Bursty SFH:**
 
-| | alpha₁ cov68 / z rms | ln mass cov68 | leapfrogs | min ESS/s | age SFH bias / scatter / cov68 / z rms | burst bin 8.45 bias | its neighbours 8.35 / 8.55 | ok |
+| | alpha₁ cov68 / z rms | ln mass cov68 | leapfrogs | min ESS/s | age SFH bias / scatter / cov68 / z rms | burst bin 8.45 bias | its neighbors 8.35 / 8.55 | ok |
 |---|---|---|---|---|---|---|---|---|
 | base | 0.55 / 1.24 | 0.70 | 116 | 0.42 | 0.40 / 0.52 / 0.67 / 1.05 | −0.37 | +0.85 / +0.58 | 20 |
 | rw1s1 | 0.60 / 1.24 | 0.41 | 37 | 3.2 | 0.63 / 0.66 / 0.40 / 1.86 | −0.73 | +1.56 / +1.05 | 20 |
@@ -437,18 +437,18 @@ What the tests show:
   per step (68 → 35–40 on realistic, 116 → 37–52 on bursty) and gives
   4–8× (realistic) to 8–16× (bursty) the min ESS per second. Max R-hat drops
   from ~1.08–1.14 to ~1.02 with the same draws. The stiff directions were
-  neighbour contrasts between small boxes, and the random walk is exactly a
+  neighbor contrasts between small boxes, and the random walk is exactly a
   curvature on those contrasts.
 * **Smoothing helps smooth SFHs and hurts bursty ones.** On realistic SFHs the
   age-marginal bias halves (rms 0.14 → 0.08) and the scatter drops from
   0.29 to 0.16 at unchanged coverage. On bursty SFHs a single-bin burst
-  is pulled down (−0.6 in ln) and its neighbours up (+1.0 to +1.4). The
+  is pulled down (−0.6 in ln) and its neighbors up (+1.0 to +1.4). The
   age-SFH coverage falls from 0.67 to 0.40–0.49. This is the smoothing bias
   seen in thestorm's mock test. With a free sigma the
   bias is smaller: the data choose sigma ≈ 0.69 on realistic and ≈ 1.56 on
   bursty mocks. A heavier tail at fixed sigma (rw1t) does not help.
   Per-box ln mass coverage drops (0.80 → 0.71 realistic): the box masses
-  are shrunk towards their neighbours.
+  are shrunk towards their neighbors.
 * **Even the default prior biases low-SFR bins near bursts upwards** (+0.6 to
   +0.9 in the bursty mocks' young background). Dirichlet(0.3) has the least
   bias there (+0.5 to +0.7) and is the best on bursty SFHs overall. But it
@@ -516,7 +516,7 @@ res, info = fast_fit(post)          # surrogate includes zp (h = 0.01 mag)
 * The default prior is N(0, 0.05 mag) per free band (`priors=dict(zp=(mu, sigma))`
   to change it).
 * Reason: in SMASH Field 55 the data RGB is bluer than MIST/DECam predict,
-  and without a colour offset the fit absorbs it in [Fe/H] and distance
+  and without a color offset the fit absorbs it in [Fe/H] and distance
   (docs/smash_field55.md).
 
 **Status: a free zp does not work with the fast fitter yet; a fixed zp does.**
@@ -531,7 +531,7 @@ On 20 realistic mocks with g offsets ~ N(0, 0.03 mag), fitting `zp[0]`:
 | control: A_V prior, no zp | 20/20 | 0.92 | 0.93 / 1.18 / – |
 
 Why: dmod, A_V and the g zero point all shift the CMD in the same two
-dimensions (a g and an i offset). A_V differs only through the weak colour
+dimensions (a g and an i offset). A_V differs only through the weak color
 dependence of the extinction coefficients. In mock 1 the conditional sd of
 zp[0] is ~0.0003 mag (ln L falls by 46 for 0.0025 mag) and its marginal sd
 is ~0.0025 mag: a ridge with correlation ~0.99. Along each axis on its own the
@@ -562,7 +562,7 @@ surrogate. Not done.
 | 5 smoke tests | 2.3 | |
 | 20 mocks, absolute prior (job 1783293) + 4 dense-mass mocks (1783294) | 24.1 | |
 | 20 mocks, fraction prior (1783942 + rerun of mock 17, 1784153) | 13.3 | |
-| alpha₁ checks on GPUs (b6000; cancelled after 7 fits, moved to the fast fitter) | 11.6 | |
+| alpha₁ checks on GPUs (b6000; canceled after 7 fits, moved to the fast fitter) | 11.6 | |
 | fast-fitter development (dev fits, geometry, speed benchmarks, tests) | 0.1 | ~45 |
 | fast fits: 3 × 20 mocks, twice (before and after the robustness fixes) | | ~270 |
 | SFH-prior tests: 19 runs × 20 mocks, 120 extra seeds, SMASH Field 55 with rw1free, tests | | 532 |

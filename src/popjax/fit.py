@@ -22,7 +22,7 @@ invariant to rescaling all masses together, it does not pull on parameters
 that are degenerate with the overall mass scale, chiefly the low-mass IMF
 slope.  ``mass_prior="absolute"`` (a prior on each ln mass_k around the
 equal-share mass) does: with many nearly empty boxes sitting far below their
-prior centres it biased alpha_1 and the total mass high by ~10% in the
+prior centers it biased alpha_1 and the total mass high by ~10% in the
 mock tests (docs/fitting.md).
 
 The low-mass IMF slope is mostly degenerate with the mass formed (stars
@@ -57,11 +57,17 @@ FIT_DEFAULT = ("dmod", "av", "alpha", "fb")       # fitted by default (zp only o
 
 
 def _softplus_inv(y):
+    """Inverse softplus, ``log(expm1(y))``, computed stably (identity above 20).
+
+    Inputs are clipped to ``[1e-12, 20]`` before the log, so ``y <= 0`` maps to a
+    large negative but finite number.
+    """
     y = np.asarray(y, float)
     return np.where(y > 20, y, np.log(np.expm1(np.clip(y, 1e-12, 20.0))))
 
 
 def _logit(p):
+    """Logit, ``log(p / (1 - p))``, of a probability in (0, 1) (numpy)."""
     p = np.asarray(p, float)
     return np.log(p) - np.log1p(-p)
 
@@ -69,39 +75,214 @@ def _logit(p):
 class Posterior:
     """Log-posterior of a CMD model given an observed Hess diagram.
 
-    model   anything with ``hess(params)`` and ``basis(params)`` (CMDModel)
-    data    observed Hess counts, same shape as ``model.hess``
-    start   dict of starting / fixed values for dmod, av, alpha, fb and
-            optionally mass (ncomp,).  Parameters not in ``fit`` are held
-            fixed at these values.
-    fit     which non-linear parameters are free (masses always are); add
-            "zp" to fit photometric zero points (needs start["zp"], one per
-            band in the model's band order, (blue, red) for CMDModel)
-    zp_free indices of the bands whose zero point is free (default all);
-            e.g. (0,) frees the blue band only, since dmod already shifts
-            both.  Default prior N(0, 0.05 mag) per free band.
-    priors  dict name -> (mu, sigma) Gaussian priors; for alpha, arrays.
-            None = flat (on the physical value).
-    sfh_prior  optional extra prior on the SFH (opt-in; default None keeps the
-            ln-fraction prior alone).  A dict with any of
-              order       1 or 2: random walk of that order on ln SFR
-                          (ln mass - ln linear age width) along log age,
-                          separately for each [Fe/H]
-              sigma       its step width, fixed (default 1.0); or
-              sigma_scale sample sigma instead, half-normal prior of this
-                          scale (theta gains "sfh_lnsigma")
-              nu          Student-t steps with nu degrees of freedom instead
-                          of Gaussian (heavy tails let bursts through)
-              feh_sigma   also a Gaussian step of this width in ln SFR
-                          between neighbouring [Fe/H] at the same age
-              dirichlet_a replace the Gaussian ln-fraction prior with
-                          Dirichlet(a) on the fractions: ln p = a sum ln f.
-                          a < 1 lets boxes be effectively empty.
-    components  list of (log age lo, log age hi, [Fe/H]) per SFH mass, needed
-            for the random walk (CMDModel's ``components``).  Masses past the
-            end of the list, or whose entry is None / non-numeric, are
-            templates (e.g. a foreground): no random-walk terms, only the
-            fraction (or Dirichlet) prior shared by all masses.
+    A ``Posterior`` ties together a model (something that turns physical
+    parameters into an expected Hess diagram), the observed Hess counts, the
+    priors, and the mapping between the physical parameters and the
+    unconstrained vector ``theta`` that the optimizers and samplers work in.
+    Its central method is :meth:`logdensity`, the log-posterior in ``theta``
+    including the Jacobian of the transforms, which is what
+    :func:`map_fit`, :func:`nuts` and :func:`fast_fit` use.
+
+    The component masses are always free.  Of the non-linear parameters
+    (``dmod``, ``av``, ``alpha``, ``fb``, ``zp``) only those named in ``fit``
+    are free; the others are held at their ``start`` values.  The layout of
+    ``theta`` is: the ``ncomp`` mass coordinates first (ln mass, or the
+    softplus coordinate, see ``mass_param``), then each free non-linear
+    parameter in the order of ``NONLIN`` (``alpha`` and ``zp`` take one
+    entry per free element), then ``sfh_lnsigma`` if the random-walk width
+    is sampled.  ``names`` and ``slices`` describe this layout.
+
+    Parameters
+    ----------
+    model : object
+        Anything with ``hess(params)``, returning the expected Hess counts,
+        and ``basis(params)``, returning one Hess diagram per unit mass for
+        each component, shape ``(nmass, *hess_shape)`` (e.g. a
+        :class:`~popjax.model.CMDModel` or a :class:`BasisExpansion`).  An
+        optional attribute ``smooth = True`` tells :func:`curvature` that
+        exact autodiff Hessians of the model are meaningful.
+    data : array_like
+        Observed Hess counts, the same shape as ``model.hess(params)``
+        (``(nc, nm)`` for a CMDModel).
+    start : dict
+        Starting values, and the fixed values of the parameters that are not
+        fitted.  Must contain ``"alpha"`` (array of IMF slopes, length
+        ``nalpha``) and every other non-linear parameter the model needs:
+        ``"dmod"`` (distance modulus, mag), ``"av"`` (V-band extinction,
+        mag), ``"fb"`` (binary fraction).  Optional keys: ``"mass"``, shape
+        ``(nmass,)``, the stellar mass formed per component in Msun (default:
+        the equal-share mass, which gives every component the same share of
+        the observed stars); ``"zp"``, shape ``(nbands,)``, photometric
+        zero-point offsets in mag, one per band in the model's band order
+        (``(blue, red)`` for CMDModel), required if ``"zp"`` is fitted;
+        ``"sfh_sigma"``, the starting random-walk width when it is sampled.
+    fit : sequence of str, optional
+        Which non-linear parameters are free, any of ``"dmod"``, ``"av"``,
+        ``"alpha"``, ``"fb"``, ``"zp"`` (the order given does not matter;
+        ``NONLIN`` order is used).  Default ``FIT_DEFAULT`` = ``("dmod",
+        "av", "alpha", "fb")``; add ``"zp"`` to fit photometric zero points.
+    bkg : float or array_like, optional
+        Fixed expected background counts per bin, added to the model, scalar
+        or an array broadcastable to the shape of ``data``.  Besides modeling
+        a real background it keeps the Poisson likelihood finite in bins the
+        model cannot reach.  Default 0.0.
+    priors : dict, optional
+        Gaussian priors on the physical values of the non-linear parameters,
+        ``{name: (mu, sigma)}``; for ``alpha`` (and ``zp``) ``mu`` and
+        ``sigma`` are arrays (one entry per IMF slope, or per free band).  A
+        value of None gives a flat prior on the physical value (on ``av >=
+        0`` and ``fb`` in [0, 1] because of the transforms).  The entries
+        update the defaults: ``alpha`` ~ Normal((1.3, 2.3, 2.3), (0.3, 0.5,
+        0.5)) (Kroupa, truncated to ``nalpha`` slopes) and ``zp`` ~ Normal(0,
+        0.05 mag) per free band; ``dmod``, ``av`` and ``fb`` are flat unless
+        given.  Priors on parameters that are not fitted are ignored.
+    lnmass_sigma : float, optional
+        Width, in ln units, of the Gaussian mass prior (on ln fraction or ln
+        mass, see ``mass_prior``).  Default 3.0 (a factor of ~20).
+    mass_prior : {"fraction", "absolute"}, optional
+        ``"fraction"`` (default): Gaussian prior on each component's ln
+        fraction of the total mass, centered on the equal-share fraction,
+        flat in ln total mass.  ``"absolute"``: Gaussian prior on each ln mass
+        around the equal-share mass (biases the overall mass scale; see
+        Notes).
+    mass_param : {"log", "softplus"}, optional
+        Coordinate used for the masses in ``theta``.  ``"log"`` (default):
+        ``theta[k] = ln mass_k`` (names ``lnmass[k]``).  ``"softplus"``:
+        ``mass_k = a_k * softplus(v_k)`` (names ``spmass[k]``), which is
+        linear in ``v`` above about ``soft_stars`` expected stars and
+        logarithmic below; the Jacobian keeps the prior density defined in ln
+        mass.
+    soft_stars : float, optional
+        For ``mass_param="softplus"``: the number of expected stars in the
+        Hess grid at which a component switches from logarithmic to linear
+        behavior; sets the scale ``a_k``.  Default 1.0.
+    sfh_prior : dict, optional
+        Optional extra prior on the SFH (opt-in; the default None keeps the
+        ln-fraction prior alone).  A dict with any of the keys
+
+        ``order`` : {1, 2}
+            Random walk of that order on ln SFR (ln mass minus ln linear age
+            width) along log age, separately for each [Fe/H].
+        ``sigma`` : float
+            The step width of the random walk, fixed (default 1.0).
+        ``sigma_scale`` : float
+            Sample the width instead, with a half-normal prior of this scale
+            (``theta`` gains ``"sfh_lnsigma"``).  Needs ``order``.
+        ``nu`` : float
+            Student-t steps with ``nu`` degrees of freedom instead of
+            Gaussian ones (heavy tails let bursts through).
+        ``feh_sigma`` : float
+            Also a Gaussian step of this width in ln SFR between neighboring
+            [Fe/H] at the same age.
+        ``dirichlet_a`` : float
+            Replace the Gaussian ln-fraction prior with Dirichlet(a) on the
+            fractions: ln p = a * sum(ln f).  ``a < 1`` lets boxes be
+            effectively empty.
+    components : list of tuple, optional
+        ``(log age lo, log age hi, [Fe/H])`` per mass (CMDModel's
+        ``components``), needed for the random-walk terms (``order`` or
+        ``feh_sigma``).  Masses past the end of the list, or whose entry is
+        None or non-numeric, are templates (e.g. a foreground): they get no
+        random-walk terms, only the fraction (or Dirichlet) prior shared by
+        all masses.  Must not be longer than the number of masses.
+    zp_free : sequence of int, optional
+        Indices of the bands whose zero point is free when ``"zp"`` is
+        fitted (default: all bands).  For example ``(0,)`` frees the blue
+        band only, since ``dmod`` already shifts both.
+    dtype : jax dtype, optional
+        Floating-point type of the data and of the computation.  Default
+        ``jnp.float32``.
+
+    Attributes
+    ----------
+    model : object
+        The model (replace it with :meth:`with_model`).
+    data, bkg : jax.Array
+        Observed counts and background, as ``dtype``.
+    fit : tuple of str
+        The free non-linear parameters, in ``NONLIN`` order.
+    start : dict
+        Starting / fixed values (as jax arrays), with ``"mass"`` filled in.
+    priors : dict
+        Gaussian priors ``{name: (mu, sigma)}`` after merging the defaults.
+    ncomp : int
+        Number of masses (SFH components plus templates).
+    nalpha : int
+        Number of IMF slopes.
+    zp_free : numpy.ndarray of int
+        Indices of the free zero-point bands.
+    lnm0, lnf0 : jax.Array, shape ``(ncomp,)``
+        ln of the equal-share masses and the corresponding ln fractions (the
+        centers of the mass priors).
+    lna : jax.Array, shape ``(ncomp,)``
+        ln of the softplus mass scale ``a_k``.
+    names : list of str
+        Name of each entry of ``theta``, length ``ndim``.
+    slices : dict
+        ``{name: slice}`` locating each free non-mass parameter in ``theta``
+        (including ``"sfh_sigma"`` when sampled).
+    ndim : int
+        Length of ``theta``.
+    sfh_prior : dict
+        The SFH prior options; ``sfh_free_sigma`` (bool) says whether the
+        random-walk width is sampled and ``dirichlet_a`` holds the Dirichlet
+        concentration or None.
+
+    Raises
+    ------
+    ValueError
+        If ``"zp"`` is fitted without ``start["zp"]``; if ``mass_prior`` or
+        ``mass_param`` is not one of the allowed values; if ``sfh_prior``
+        has unknown keys, an ``order`` other than 1 or 2, or ``sigma_scale``
+        without ``order``; or if the random walk is requested without
+        ``components`` (or with more components than masses).
+
+    Warns
+    -----
+    UserWarning
+        If ``sfh_prior`` combines Student-t steps (``nu``) with a sampled
+        width (``sigma_scale``): sigma can collapse to 0 (a funnel, seen with
+        nu=1 on every mock); prefer a fixed sigma with ``nu``.
+
+    See Also
+    --------
+    map_fit : Maximum a-posteriori point of the posterior.
+    nuts : NUTS sampling of the posterior.
+    fast_fit : MAP and NUTS on a quadratic surrogate of the model.
+
+    Notes
+    -----
+    The likelihood is Poisson, with expected counts ``model.hess(params) +
+    bkg`` (see :meth:`lnlike`).  The transforms from ``theta`` to the
+    physical values are: ln (or softplus) for the masses, identity for
+    ``dmod``, ``alpha`` and ``zp``, softplus for ``av`` (so ``av >= 0``),
+    logistic for ``fb`` (so ``0 <= fb <= 1``), and exp for the random-walk
+    width.
+
+    The default ``mass_prior="fraction"`` is invariant to rescaling all
+    masses together, so it does not pull on parameters that are degenerate
+    with the overall mass scale, chiefly the low-mass IMF slope.
+    ``"absolute"`` does: with many nearly empty boxes sitting far below
+    their prior centers it biased alpha_1 and the total mass high by ~10% in
+    the mock tests (docs/fitting.md).
+
+    The random-walk prior acts on ln SFR = ln mass - ln(10**hi - 10**lo),
+    with the age width in yr, between neighboring age boxes (sorted by
+    lower age edge) at each [Fe/H]; see :meth:`lnprior_sfh`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from popjax import Posterior
+    >>> start = dict(dmod=18.5, av=0.26, alpha=np.array([1.3, 2.3]), fb=0.5)
+    >>> post = Posterior(model, data, start, fit=("dmod", "av", "fb"),
+    ...                  priors=dict(dmod=(18.5, 0.3), av=(0.26, 0.3)), bkg=0.05)
+    >>> post.ndim, post.names[-3:]
+
+    With a first-order random-walk SFH prior whose width is sampled:
+
+    >>> post = Posterior(model, data, start, sfh_prior=dict(order=1, sigma_scale=1.0),
+    ...                  components=model.components)
     """
 
     def __init__(self, model, data, start, fit=FIT_DEFAULT, bkg=0.0, priors=None,
@@ -155,6 +336,11 @@ class Posterior:
         self.ndim = i
 
     def _setup_sfh_prior(self, sfh_prior, components):
+        """Validate ``sfh_prior`` and build the random-walk difference matrices.
+
+        Sets ``ln_dt`` (ln linear age width per mass, 0 for templates) and the
+        ``_rw_D`` / ``_feh_D`` difference operators (None when unused).
+        """
         sp = dict(sfh_prior or {})
         unknown = set(sp) - {"order", "sigma", "sigma_scale", "nu", "feh_sigma", "dirichlet_a"}
         if unknown:
@@ -176,6 +362,7 @@ class Posterior:
         # masses past len(components), or with a non-numeric / None entry, are templates
         # (e.g. a foreground): they get no random-walk terms
         def num(c):
+            """True if c is a (lo, hi, feh) entry with three finite numbers."""
             try:
                 return c is not None and all(np.isfinite(float(x)) for x in c[:3])
             except (TypeError, ValueError):
@@ -214,8 +401,33 @@ class Posterior:
             self.start.setdefault("sfh_sigma", jnp.asarray(sp.get("sigma", sp["sigma_scale"]), self.data.dtype))
 
     def with_model(self, model):
-        """The same posterior (data, priors, prior centres, layout) with another
-        model, e.g. a BasisExpansion surrogate of this one."""
+        """Return a copy of this posterior that uses another model.
+
+        Everything else is shared: the data, background, priors, prior
+        centers (``lnm0``, ``lnf0``, ``lna``, computed from the original
+        model), the SFH prior and the ``theta`` layout.  This is how a
+        surrogate replaces the exact model while keeping the posterior
+        otherwise identical, so ``theta`` vectors and draws are
+        interchangeable between the two.
+
+        Parameters
+        ----------
+        model : object
+            The new model, with the same ``hess`` / ``basis`` interface and
+            the same number of components and Hess shape, e.g. a
+            :class:`BasisExpansion` surrogate of this posterior's model.
+
+        Returns
+        -------
+        Posterior
+            A shallow copy with ``model`` replaced; attributes other than
+            ``model`` are the same objects as in ``self``.
+
+        Examples
+        --------
+        >>> sur = BasisExpansion(post.model, post.unpack(theta)[0], post.fit)
+        >>> post_s = post.with_model(sur)
+        """
         import copy
         new = copy.copy(self)
         new.model = model
@@ -223,14 +435,49 @@ class Posterior:
 
     # ------------------------------------------------------------ transforms
     def _equal_share_mass(self):
-        """Mass per component giving each an equal share of the observed counts."""
+        """Mass per component giving each an equal share of the observed counts.
+
+        Evaluated with the model basis at ``start``; returns shape ``(ncomp,)``
+        in Msun.
+        """
         p = dict(self.start, mass=jnp.ones(1))
         B = jax.jit(self.model.basis)(p)
         per = jnp.maximum(B.reshape(B.shape[0], -1).sum(1), 1e-30)
         return jnp.sum(self.data) / B.shape[0] / per
 
     def to_theta(self, params):
-        """Physical params dict -> theta (numpy)."""
+        """Convert physical parameters to the unconstrained vector ``theta``.
+
+        This is the inverse of :meth:`unpack`: masses go to ln mass (or the
+        softplus coordinate), ``av`` to inverse softplus, ``fb`` to logit,
+        and ``dmod``, ``alpha`` and ``zp`` are copied (only the free
+        ``zp_free`` bands).  Use it to build a starting point from a
+        dictionary of physical values.
+
+        Parameters
+        ----------
+        params : dict
+            Physical values.  Must contain ``"mass"``, shape ``(ncomp,)``, in
+            Msun (strictly positive), and every parameter in ``fit``:
+            ``"dmod"`` (mag), ``"av"`` (mag, > 0), ``"alpha"`` (shape
+            ``(nalpha,)``), ``"fb"`` (in (0, 1)), ``"zp"`` (shape
+            ``(nbands,)``, mag; only the ``zp_free`` entries are used).  If
+            the random-walk width is sampled, ``"sfh_sigma"`` may be given
+            (default: ``start["sfh_sigma"]``).  Other keys are ignored.
+
+        Returns
+        -------
+        numpy.ndarray, shape ``(ndim,)``
+            The unconstrained vector, float64.
+
+        See Also
+        --------
+        unpack : The inverse transform.
+
+        Examples
+        --------
+        >>> theta0 = post.to_theta(dict(post.start, dmod=18.4))
+        """
         m = np.asarray(params["mass"], float)
         if self.mass_param == "log":
             th = [np.log(m)]
@@ -246,7 +493,38 @@ class Posterior:
         return np.concatenate(th)
 
     def unpack(self, theta):
-        """theta -> (physical params dict, log|Jacobian|)."""
+        """Convert ``theta`` to physical parameters and the log-Jacobian.
+
+        The returned dictionary is ``start`` with the free parameters
+        replaced by their values at ``theta``, so it can be passed directly
+        to ``model.hess`` or ``model.basis``.  The log-Jacobian is
+        ``ln abs(d physical / d theta)`` summed over the transformed
+        coordinates (softplus masses, ``av``, ``fb``, the random-walk width);
+        ln mass, ``dmod``, ``alpha`` and ``zp`` contribute nothing.  For
+        softplus masses the term is ``d ln m / d v``, so the prior density
+        stays defined in ln mass.  The function is pure JAX and can be
+        jitted, differentiated and vmapped.
+
+        Parameters
+        ----------
+        theta : jax.Array, shape ``(ndim,)``
+            Unconstrained parameter vector.
+
+        Returns
+        -------
+        params : dict
+            Physical values: everything in ``start``, plus ``"mass"`` (shape
+            ``(ncomp,)``, Msun), ``"lnmass"`` (its natural log), each free
+            non-linear parameter (``"zp"`` is the full ``(nbands,)`` vector
+            with the free bands replaced) and ``"sfh_sigma"`` if sampled.
+        logj : jax.Array or float
+            The log-Jacobian of the transform, a scalar.
+
+        See Also
+        --------
+        to_theta : The inverse transform.
+        physical : Batched version returning numpy arrays.
+        """
         p = dict(self.start)
         u = theta[: self.ncomp]
         if self.mass_param == "log":
@@ -278,7 +556,30 @@ class Posterior:
         return p, logj
 
     def physical(self, theta):
-        """theta (..., ndim) -> dict of physical arrays (numpy), batched."""
+        """Convert a batch of ``theta`` vectors (e.g. posterior draws) to physical values.
+
+        :meth:`unpack` is vmapped over all leading dimensions; only the
+        quantities that vary with ``theta`` are returned.
+
+        Parameters
+        ----------
+        theta : array_like, shape ``(..., ndim)``
+            Unconstrained vectors with any number of leading dimensions, e.g.
+            ``(nchains, ndraws, ndim)``.
+
+        Returns
+        -------
+        dict of numpy.ndarray
+            ``"mass"`` with shape ``(..., ncomp)`` (Msun), each free
+            non-linear parameter (``"dmod"``, ``"av"``, ``"fb"`` with shape
+            ``(...)``; ``"alpha"`` ``(..., nalpha)``; ``"zp"`` ``(...,
+            nbands)``), and ``"sfh_sigma"`` ``(...)`` if it is sampled.
+
+        Examples
+        --------
+        >>> phys = post.physical(result.theta)
+        >>> phys["mass"].shape          # (nchains, ndraws, ncomp)
+        """
         th = jnp.asarray(theta)
         f = jax.vmap(lambda t: self.unpack(t)[0])
         flat = th.reshape(-1, self.ndim)
@@ -288,15 +589,68 @@ class Posterior:
 
     # ------------------------------------------------------------ densities
     def lnlike(self, params):
-        """Poisson ln L relative to the saturated model (= -PLR/2), so its size is
-        ~ the number of bins rather than ~ sum(n ln m): float32 then resolves
-        it to ~1e-3, which NUTS energy checks need."""
+        """Poisson log-likelihood relative to the saturated model.
+
+        With expected counts ``m = max(model.hess(params) + bkg, 1e-12)`` and
+        observed counts ``d``, this is
+
+            ln L = -sum[(m - d) + d ln(d / m)]
+
+        (the ``d ln(d / m)`` term is 0 where ``d = 0``), which equals minus
+        half the Poisson likelihood ratio, -PLR/2, and is always <= 0.
+        Subtracting the saturated model (``m = d``) changes ln L only by a
+        constant, but keeps its size of order the number of bins rather than
+        of order ``sum(d ln m)``: float32 then resolves it to ~1e-3, which
+        the NUTS energy checks need.
+
+        Parameters
+        ----------
+        params : dict
+            Physical parameters as returned by :meth:`unpack` (at least what
+            ``model.hess`` needs, including ``"mass"``).
+
+        Returns
+        -------
+        jax.Array
+            Scalar log-likelihood.
+        """
         m = jnp.maximum(self.model.hess(params) + self.bkg, 1e-12)
         d = self.data
         nlog = jnp.where(d > 0, d * jnp.log(jnp.where(d > 0, d, 1.0) / m), 0.0)
         return -jnp.sum((m - d) + nlog)
 
     def lnprior(self, params, theta):
+        """Log-prior density on the physical parameters (no transform Jacobian).
+
+        The sum of three parts:
+
+        * the mass prior, on ln mass: a Dirichlet(``dirichlet_a``) on the
+          mass fractions if set in ``sfh_prior``; otherwise a Gaussian of
+          width ``lnmass_sigma`` on the ln fractions around ``lnf0``
+          (``mass_prior="fraction"``) or on ln mass around ``lnm0``
+          (``"absolute"``);
+        * the optional random-walk SFH prior, :meth:`lnprior_sfh`;
+        * the Gaussian priors in ``priors`` on the free non-linear parameters
+          (for ``zp`` only the ``zp_free`` bands).
+
+        Normalization constants that do not depend on the parameters are
+        dropped.
+
+        Parameters
+        ----------
+        params : dict
+            Physical parameters from :meth:`unpack`.  ln mass is taken from
+            ``params["lnmass"]`` if present, otherwise from the first
+            ``ncomp`` entries of ``theta``.
+        theta : jax.Array, shape ``(ndim,)``
+            The unconstrained vector; also sets the dtype of the prior
+            constants.
+
+        Returns
+        -------
+        jax.Array
+            Scalar log-prior.
+        """
         u = params["lnmass"] if "lnmass" in params else theta[: self.ncomp]
         if self.dirichlet_a is not None:
             # Dirichlet(a) on the fractions, flat in ln total: ln p = a sum ln f
@@ -318,7 +672,32 @@ class Posterior:
         return lp
 
     def lnprior_sfh(self, params, lnm):
-        """Random-walk smoothness prior on ln SFR (see ``sfh_prior``); 0 if none."""
+        """Random-walk smoothness prior on ln SFR (see ``sfh_prior``).
+
+        The SFH components are treated as a function ln SFR = ln mass -
+        ln(age width in yr) of age at each [Fe/H].  For ``order=1`` each
+        step between neighboring age boxes, and for ``order=2`` each second
+        difference, gets a Gaussian (or, with ``nu``, Student-t) prior of
+        width sigma.  When sigma is sampled the prior also includes its
+        half-normal hyperprior of scale ``sigma_scale`` and the ``-n ln
+        sigma`` normalization of the n steps (which matters only when sigma
+        is free).  With ``feh_sigma`` the steps in ln SFR between neighboring
+        [Fe/H] at the same age get a Gaussian prior of that width.
+        Templates get no terms.
+
+        Parameters
+        ----------
+        params : dict
+            Physical parameters; ``params["sfh_sigma"]`` is used when the
+            width is sampled.
+        lnm : jax.Array, shape ``(ncomp,)``
+            ln mass per component (Msun).
+
+        Returns
+        -------
+        jax.Array or float
+            Scalar log-prior; 0.0 if no random-walk prior is set.
+        """
         lp = 0.0
         if self._rw_D is not None:
             sp = self.sfh_prior
@@ -332,24 +711,78 @@ class Posterior:
             r2 = (d / sig) ** 2
             nu = sp.get("nu")
             lp = lp + (-0.5 * jnp.sum(r2) if nu is None else -0.5 * (nu + 1.0) * jnp.sum(jnp.log1p(r2 / nu)))
-            lp = lp - d.shape[0] * jnp.log(sig)                           # normalisation (matters if sigma is free)
+            lp = lp - d.shape[0] * jnp.log(sig)                           # normalization (matters if sigma is free)
         if self._feh_D is not None:
             d = self._feh_D @ (lnm - self.ln_dt)
             lp = lp - 0.5 * jnp.sum((d / self.sfh_prior["feh_sigma"]) ** 2)
         return lp
 
     def canonical(self, theta):
-        """Hook to map draws to one representative per physical point (identity
-        for the current parametrizations)."""
+        """Map draws to one representative ``theta`` per physical point.
+
+        A hook for parametrizations in which several ``theta`` vectors give
+        the same physical parameters; :func:`nuts` applies it to its draws
+        before computing diagnostics.  For the current parametrizations the
+        mapping is one-to-one, so this is the identity.
+
+        Parameters
+        ----------
+        theta : numpy.ndarray, shape ``(..., ndim)``
+            Unconstrained vectors.
+
+        Returns
+        -------
+        numpy.ndarray, shape ``(..., ndim)``
+            ``theta`` unchanged.
+        """
         return theta
 
     def default_floor(self):
-        """Curvature floor for Laplace / Newton: 0.1 in ln mass (about the width
-        of the default ln prior); 1e-4 in softplus units, whose widths are
-        ~sqrt(stars) for well-measured boxes."""
+        """Default lower bound on curvature eigenvalues for Laplace and Newton steps.
+
+        Weakly constrained directions can have flat or even negative
+        curvature; :func:`laplace` and the Newton polish in :func:`map_fit`
+        raise eigenvalues below this floor to it.
+
+        Returns
+        -------
+        float
+            0.1 for ``mass_param="log"`` (a width of ~3 in ln mass, about the
+            width of the default ln-mass prior); 1e-4 for ``"softplus"``,
+            whose coordinates have widths ~sqrt(stars) for well-measured
+            boxes.
+        """
         return 0.1 if self.mass_param == "log" else 1e-4
 
     def logdensity(self, theta, jacobian=True):
+        """Log-posterior density at ``theta`` (up to a constant).
+
+        ``lnlike + lnprior`` at the physical parameters of ``theta``, plus
+        the log-Jacobian of the transforms when ``jacobian`` is True.  With
+        the Jacobian this is the density of ``theta`` itself, which is what a
+        sampler such as NUTS must use to sample the right distribution.
+        Without it, it is the posterior density of the physical parameters
+        evaluated at ``theta``, whose maximum is the usual MAP point.  The
+        function is pure JAX (jit/grad/vmap-able).
+
+        Parameters
+        ----------
+        theta : jax.Array, shape ``(ndim,)``
+            Unconstrained parameter vector.
+        jacobian : bool, optional
+            Include the log-Jacobian of the transforms.  Default True.
+
+        Returns
+        -------
+        jax.Array
+            Scalar log-density, in the dtype of ``theta``.
+
+        Examples
+        --------
+        >>> import jax
+        >>> logp = jax.jit(post.logdensity)
+        >>> grad = jax.grad(post.logdensity)(theta)
+        """
         p, logj = self.unpack(theta)
         lp = self.lnlike(p) + self.lnprior(p, theta)
         lp = lp + logj if jacobian else lp
@@ -358,14 +791,44 @@ class Posterior:
 
 # ---------------------------------------------------------------- MAP
 def em_masses(post, params, niter=300):
-    """Multiplicative (Richardson-Lucy / EM) updates of the masses at fixed
-    non-linear parameters: the Poisson-ML masses, always positive."""
+    """Poisson maximum-likelihood masses at fixed non-linear parameters (EM).
+
+    At fixed non-linear parameters the model is linear in the masses,
+    ``mu = sum_k mass_k B_k + bkg``, and the multiplicative
+    (Richardson-Lucy / expectation-maximization) update
+
+        mass_k <- mass_k * sum_i B_ki d_i / mu_i / sum_i B_ki
+
+    increases the Poisson likelihood at every step and keeps the masses
+    positive.  It needs one basis evaluation and is used for the starting
+    point of :func:`map_fit` and :func:`fast_fit`.  The priors are not
+    included.
+
+    Parameters
+    ----------
+    post : Posterior
+        Supplies the model, the observed counts and the background.
+    params : dict
+        Physical parameters at which the basis is evaluated (all the
+        non-linear parameters the model needs), with the starting masses in
+        ``params["mass"]``, shape ``(ncomp,)``, Msun.  They must be positive:
+        a mass that starts at 0 stays at 0.
+    niter : int, optional
+        Number of EM iterations.  Default 300.
+
+    Returns
+    -------
+    jax.Array, shape ``(ncomp,)``
+        The masses in Msun, floored at ``1e-6`` times the largest one so that
+        their logarithms stay finite.
+    """
     B = jax.jit(post.model.basis)(params).reshape(post.ncomp, -1)
     d = post.data.ravel()
     bk = jnp.broadcast_to(post.bkg, post.data.shape).ravel()
     norm = jnp.maximum(B.sum(1), 1e-30)
 
     def step(m, _):
+        """One multiplicative EM update of the masses."""
         mu = m @ B + bk
         return m * (B @ (d / jnp.maximum(mu, 1e-12))) / norm, None
 
@@ -375,13 +838,77 @@ def em_masses(post, params, niter=300):
 
 def map_fit(post, theta0=None, maxiter=500, tol=1e-2, em_iter=300, jacobian=False, newton_iter=15,
             curv_floor=None, verbose=False):
-    """Maximum a-posteriori point: EM masses, L-BFGS (optax), then damped
-    Fisher-scoring Newton steps (eigenvalues floored at curv_floor),
-    which converge in a few iterations where L-BFGS crawls (the problem has
-    curvatures from ~0.1 to ~1e6).
+    """Find the maximum a-posteriori (MAP) point of a posterior.
 
-    jacobian=False gives the MAP of the physical parameters (the usual
-    meaning); NUTS starts from it either way.  Returns (theta, info).
+    The optimization runs in three stages:
+
+    1. Unless ``theta0`` is given, the masses at ``post.start`` are replaced
+       by their Poisson maximum-likelihood values from :func:`em_masses`.
+    2. L-BFGS (optax) on ``-post.logdensity``, stopped when ``-lnP`` changed
+       by less than ``tol`` for 5 iterations in a row, or after ``maxiter``
+       iterations.  A bad line search can throw L-BFGS far out (seen once:
+       -lnP 8e16), so the best finite iterate is kept and the loop stops on a
+       non-finite value or a rise of more than 1e3.
+    3. Damped Fisher-scoring (Gauss-Newton) Newton steps with the
+       :func:`curvature` matrix, its eigenvalues floored at ``curv_floor``,
+       and a backtracking line search.  These converge in a few iterations
+       where L-BFGS crawls (the problem has curvatures from ~0.1 to ~1e6).
+       The polish stops when no step length down to 1e-3 lowers ``-lnP``,
+       when the predicted decrease is below 1e-2, or when the actual
+       decrease is below 1e-3.
+
+    Parameters
+    ----------
+    post : Posterior
+        The posterior to maximize (exact model or surrogate).
+    theta0 : array_like, shape ``(ndim,)``, optional
+        Starting point in ``theta``.  Default: ``post.start`` with EM masses.
+    maxiter : int, optional
+        Maximum number of L-BFGS iterations.  Default 500.
+    tol : float, optional
+        Absolute change in ``-lnP`` below which L-BFGS stops (checked over
+        the last 5 iterations, after the first 10).  Default 1e-2.
+    em_iter : int, optional
+        Number of EM iterations for the starting masses when ``theta0`` is
+        None; 0 uses ``post.start["mass"]`` as is.  Default 300.
+    jacobian : bool, optional
+        Include the transform Jacobian in the objective.  False (default)
+        gives the MAP of the physical parameters (the usual meaning); True
+        gives the mode of the density in ``theta``.  NUTS can start from
+        either.
+    newton_iter : int, optional
+        Maximum number of Newton steps; 0 skips the polish.  Default 15.
+    curv_floor : float, optional
+        Lower bound on the curvature eigenvalues in the Newton steps.
+        Default ``post.default_floor()``.
+    verbose : bool, optional
+        Print progress every 20 L-BFGS iterations and at every Newton step.
+        Default False.
+
+    Returns
+    -------
+    theta : jax.Array, shape ``(ndim,)``
+        The MAP point, in the dtype of the posterior.
+    info : dict
+        ``niter`` (L-BFGS iterations), ``newton_iter`` (Newton steps taken),
+        ``neg_logpost`` (``-lnP`` at ``theta``), ``grad_norm`` (norm of its
+        gradient), ``seconds`` (wall time) and ``history`` (list of ``-lnP``
+        values over the iterations).
+
+    Raises
+    ------
+    ImportError
+        If optax is not installed (the ``fit`` extra).
+
+    See Also
+    --------
+    nuts : Sample the posterior, starting from the MAP point.
+    fast_fit : MAP and NUTS on a quadratic surrogate.
+
+    Examples
+    --------
+    >>> theta, info = map_fit(post)
+    >>> params = post.physical(theta)
     """
     import optax
     t0 = time.time()
@@ -397,6 +924,7 @@ def map_fit(post, theta0=None, maxiter=500, tol=1e-2, em_iter=300, jacobian=Fals
 
     @jax.jit
     def step(x, state):
+        """One L-BFGS update; returns the new point, state, and value/gradient at x."""
         v, g = vg(x, state=state)
         u, state = opt.update(g, state, x, value=v, grad=g, value_fn=f)
         return optax.apply_updates(x, u), state, v, g
@@ -459,8 +987,30 @@ def map_fit(post, theta0=None, maxiter=500, tol=1e-2, em_iter=300, jacobian=Fals
 
 
 def hessian(logd, theta):
-    """Dense Hessian of logd at theta, one Hessian-vector product at a time
-    (memory of one gradient, unlike jax.hessian's vmapped tangents)."""
+    """Dense Hessian of a scalar function, one Hessian-vector product at a time.
+
+    The columns are computed with forward-over-reverse Hessian-vector
+    products in a ``jax.lax.map`` loop, so memory stays at that of one
+    gradient, unlike ``jax.hessian``, which vmaps all tangents at once.  The
+    result is symmetrized.
+
+    Parameters
+    ----------
+    logd : callable
+        Scalar function of a ``(ndim,)`` vector, differentiable with JAX
+        (e.g. ``post.logdensity``).
+    theta : jax.Array, shape ``(ndim,)``
+        Point at which to evaluate the Hessian.
+
+    Returns
+    -------
+    jax.Array, shape ``(ndim, ndim)``
+        The symmetric Hessian of ``logd`` (not of ``-logd``).
+
+    See Also
+    --------
+    curvature : Curvature of -log posterior (uses this for smooth models).
+    """
     g = jax.grad(logd)
     hvp = lambda v: jax.jvp(g, (theta,), (v,))[1]
     H = jax.lax.map(hvp, jnp.eye(theta.shape[0], dtype=theta.dtype))
@@ -468,15 +1018,41 @@ def hessian(logd, theta):
 
 
 def fisher(post, theta, jacobian=True):
-    """Curvature of -log posterior from the Poisson Fisher information:
-    J diag(1/m) J^T (J = d model / d theta, one JVP per parameter), plus the
-    exact Hessian of the prior (and transform Jacobian).  Unlike the
-    autodiff Hessian it needs only first derivatives of the model (the CIC
-    deposition is piecewise linear, so its second derivatives are zero almost
-    everywhere) and it is always positive semi-definite."""
+    """Curvature of -log posterior from the Poisson Fisher information.
+
+    The likelihood part is the expected (Fisher) information
+    ``J diag(1/m) J^T``, where ``m`` are the expected counts (model plus
+    background) and ``J = d m / d theta`` is computed with one JVP per
+    parameter.  The prior part (and the transform Jacobian, if
+    ``jacobian``) is added with its exact autodiff Hessian.  Unlike the
+    autodiff Hessian of the full posterior, the Fisher form needs only first
+    derivatives of the model: the CIC deposition is piecewise linear, so its
+    second derivatives are zero almost everywhere.  The likelihood part is
+    always positive semi-definite.
+
+    Parameters
+    ----------
+    post : Posterior
+        The posterior.
+    theta : array_like, shape ``(ndim,)``
+        Point at which to evaluate the curvature.
+    jacobian : bool, optional
+        Include the Hessian of the log-Jacobian of the transforms.  Default
+        True.
+
+    Returns
+    -------
+    numpy.ndarray, shape ``(ndim, ndim)``
+        Symmetric curvature matrix of ``-log posterior``, float64.
+
+    See Also
+    --------
+    curvature : Chooses between this and the exact Hessian.
+    """
     theta = jnp.asarray(theta)
 
     def model_m(t):
+        """Flattened expected counts (model plus background) at theta t."""
         p, _ = post.unpack(t)
         return (post.model.hess(p) + post.bkg).ravel()
 
@@ -485,6 +1061,7 @@ def fisher(post, theta, jacobian=True):
     F = np.asarray((J / m[None]) @ J.T, np.float64)
 
     def prior_fn(t):
+        """Log-prior at theta t, plus the log-Jacobian if requested."""
         p, logj = post.unpack(t)
         lp = post.lnprior(p, t)
         return lp + logj if jacobian else lp
@@ -496,9 +1073,30 @@ def fisher(post, theta, jacobian=True):
 
 
 def curvature(post, theta, jacobian=True):
-    """Curvature matrix of -log posterior: the exact autodiff Hessian for a
-    smooth model (a BasisExpansion surrogate), otherwise the Fisher form
-    (the CIC model's second derivatives vanish almost everywhere)."""
+    """Curvature matrix of -log posterior at ``theta``.
+
+    For a model flagged ``smooth`` (a :class:`BasisExpansion` surrogate,
+    which is a polynomial in the parameters) this is the exact autodiff
+    Hessian, from :func:`hessian`.  For any other model it is the Fisher form
+    from :func:`fisher`, because the CIC model's second derivatives vanish
+    almost everywhere and its autodiff Hessian would miss the curvature.
+
+    Parameters
+    ----------
+    post : Posterior
+        The posterior; ``post.model.smooth`` (default False) selects the
+        method.
+    theta : array_like, shape ``(ndim,)``
+        Point at which to evaluate the curvature.
+    jacobian : bool, optional
+        Include the transform Jacobian in the log posterior.  Default True.
+
+    Returns
+    -------
+    numpy.ndarray, shape ``(ndim, ndim)``
+        Symmetric curvature matrix (minus the Hessian of the log posterior),
+        float64.  It need not be positive definite.
+    """
     if getattr(post.model, "smooth", False):
         th = jnp.asarray(theta)
         H = np.asarray(hessian(lambda t: post.logdensity(t, jacobian), th), np.float64)
@@ -507,11 +1105,45 @@ def curvature(post, theta, jacobian=True):
 
 
 def laplace(post, theta, floor=None, jacobian=True):
-    """Gaussian (Laplace) approximation at theta: returns (L, cov, eigenvalues)
-    with cov = L L^T = (-H)^-1.  Curvatures below ``floor`` (absolute) are
-    raised to it.  Weakly constrained SFH boxes have flat or even convex ln
-    mass posteriors (upper limits), and the default floor 0.1 gives them about
-    the width of the default ln-mass prior (sigma 3)."""
+    """Gaussian (Laplace) approximation of the posterior at ``theta``.
+
+    The covariance is the inverse of the :func:`curvature` matrix,
+    ``cov = L L^T = (-H)^-1``, computed through its eigendecomposition with
+    eigenvalues below ``floor`` (absolute) raised to it.  The floor matters:
+    weakly constrained SFH boxes have flat or even convex ln-mass posteriors
+    (upper limits), and the default floor 0.1 (for ln mass) gives them about
+    the width of the default ln-mass prior (sigma 3).  ``L`` is used to
+    whiten the posterior for NUTS (``theta = theta0 + L z``) and its
+    diagonal widths to measure parameter moves in :func:`fast_fit`.
+
+    Parameters
+    ----------
+    post : Posterior
+        The posterior.
+    theta : array_like, shape ``(ndim,)``
+        Center of the approximation, usually the MAP point.
+    floor : float, optional
+        Lower bound on the curvature eigenvalues.  Default
+        ``post.default_floor()``.
+    jacobian : bool, optional
+        Include the transform Jacobian in the log posterior.  Default True.
+
+    Returns
+    -------
+    L : numpy.ndarray, shape ``(ndim, ndim)``
+        Square root of the covariance, ``V diag(1 / sqrt(w_floored))`` with
+        ``V`` the curvature eigenvectors (not a Cholesky factor).
+    cov : numpy.ndarray, shape ``(ndim, ndim)``
+        Covariance ``L L^T``.
+    eig : numpy.ndarray, shape ``(ndim,)``
+        Curvature eigenvalues before flooring (non-positive values flag flat
+        or convex directions).
+
+    Examples
+    --------
+    >>> L, cov, eig = laplace(post, theta)
+    >>> sd = np.sqrt(np.diag(cov))
+    """
     floor = post.default_floor() if floor is None else floor
     w, V = np.linalg.eigh(curvature(post, theta, jacobian))
     wc = np.maximum(w, floor)
@@ -522,12 +1154,60 @@ def laplace(post, theta, floor=None, jacobian=True):
 # ---------------------------------------------------------------- NUTS
 @dataclass
 class NUTSResult:
+    """Posterior draws and diagnostics from :func:`nuts` (or :func:`fast_fit`).
+
+    Parameters
+    ----------
+    theta : numpy.ndarray, shape ``(nchains, ndraws, ndim)``
+        The draws in the unconstrained ``theta`` coordinates (after
+        ``Posterior.canonical``).
+    names : list of str
+        Name of each ``theta`` entry (``Posterior.names``), length ``ndim``.
+    samples : dict of numpy.ndarray
+        The draws in physical units, from ``Posterior.physical``: ``"mass"``
+        with shape ``(nchains, ndraws, ncomp)`` (Msun) and each free
+        non-linear parameter with shape ``(nchains, ndraws, ...)``.
+    diagnostics : dict, optional
+        Sampler diagnostics (default empty).  :func:`nuts` fills in
+        ``rhat`` and ``ess`` (lists, one value per ``theta`` entry),
+        ``rhat_max``, ``ess_min``, ``ess_per_second`` (minimum ESS per
+        second of total wall time), ``divergences`` (total count),
+        ``step_size`` (list, one per chain), ``mean_leapfrogs``, ``accept``
+        (mean acceptance rate), ``warmup_seconds`` and ``sample_seconds``
+        (lists, per chain, or one entry for vmapped chains),
+        ``laplace_seconds``, ``laplace`` (preconditioning summary or None)
+        and ``logdensity`` (the log-density with Jacobian at each draw,
+        shape ``(nchains, ndraws)``).  :func:`fast_fit` adds
+        ``"surrogate"`` (the :func:`check_surrogate` result) and ``"fast"``.
+
+    See Also
+    --------
+    nuts, fast_fit
+    """
     theta: np.ndarray                     # (nchains, ndraws, ndim)
     names: list
     samples: dict                         # physical, (nchains, ndraws, ...)
     diagnostics: dict = field(default_factory=dict)
 
     def summary(self, q=(0.16, 0.5, 0.84)):
+        """Quantiles of each physical parameter over all chains and draws.
+
+        Parameters
+        ----------
+        q : sequence of float, optional
+            Quantiles to compute, each in [0, 1].  Default ``(0.16, 0.5,
+            0.84)``: the median and the central 68% interval.
+
+        Returns
+        -------
+        dict of numpy.ndarray
+            For each key of ``samples``, an array of shape ``(len(q), ...)``
+            (e.g. ``(3, ncomp)`` for ``"mass"``), with the chains pooled.
+
+        Examples
+        --------
+        >>> lo, med, hi = result.summary()["dmod"]
+        """
         out = {}
         for k, v in self.samples.items():
             flat = v.reshape(-1, *v.shape[2:])
@@ -538,23 +1218,107 @@ class NUTSResult:
 def nuts(post, theta0, nchains=4, nwarmup=500, ndraws=1000, seed=0, jitter=0.3,
          dense_mass=False, target_accept=0.9, max_tree_depth=10, precondition="laplace",
          chain_method="sequential", chunk=100, pilot=200, verbose=True):
-    """blackjax NUTS with window adaptation, independently per chain.
+    """Sample a posterior with the No-U-Turn Sampler (blackjax).
 
-    precondition="laplace" (default): sample z with theta = theta0 + L z,
-    where L L^T is the inverse Hessian of the log-posterior at theta0 (run
-    from the MAP).  The posterior in z is then close to a unit Gaussian, so a
-    short warmup suffices and trees stay shallow; the window adaptation still
-    tunes a (diagonal by default) mass matrix in z for what Laplace misses.
-    precondition="pilot": as "laplace", then a short pilot run (``pilot``
-    warmup steps + ``pilot`` draws per chain); the final run whitens with the
-    pilot draws' dense covariance, centred on their mean.  Use it when the
-    Laplace curvature is poor (boundary MAPs, skewed mass posteriors).
-    precondition=None samples theta directly.
+    Each chain runs blackjax's window adaptation (step size and mass matrix)
+    for ``nwarmup`` steps and then draws ``ndraws`` samples, independently of
+    the other chains.  To make the sampler efficient on a posterior whose
+    widths span many orders of magnitude, the sampled variable is by default
+    a whitened version of ``theta`` (see ``precondition``).  The draws are
+    returned in ``theta`` and in physical units, with split-chain R-hat,
+    effective sample sizes and other diagnostics.
 
-    Chains start from z = jitter * N(0, 1) (i.e. theta0 plus a fraction of the
-    Laplace widths).  chain_method "sequential" runs chains one after another
-    (one model in memory); "vmap" runs them together, which is much faster
-    when one log-density evaluation does not fill the device (surrogates).
+    Parameters
+    ----------
+    post : Posterior
+        The posterior to sample (exact model or surrogate).
+    theta0 : array_like, shape ``(ndim,)``
+        Reference point, normally the MAP from :func:`map_fit`; the chains
+        start near it and the Laplace preconditioner is computed there.
+    nchains : int, optional
+        Number of chains.  Default 4.
+    nwarmup : int, optional
+        Number of window-adaptation steps per chain.  Default 500.
+    ndraws : int, optional
+        Number of draws kept per chain.  Default 1000.
+    seed : int, optional
+        Seed of the JAX random key.  Default 0.
+    jitter : float, optional
+        Chains start at ``z = jitter * N(0, 1)`` in the whitened
+        coordinates, i.e. ``theta0`` plus this fraction of the Laplace widths.
+        With ``precondition=None`` it is applied directly in ``theta`` and
+        capped at 0.01.  Default 0.3.
+    dense_mass : bool, optional
+        Adapt a dense mass matrix (in the whitened coordinates) instead of a
+        diagonal one.  Default False.
+    target_accept : float, optional
+        Target acceptance rate of the step-size adaptation, in (0, 1).
+        Default 0.9.
+    max_tree_depth : int, optional
+        Maximum number of trajectory doublings per NUTS step (blackjax
+        ``max_num_doublings``).  Default 10.
+    precondition : {"laplace", "pilot", None}, optional
+        ``"laplace"`` (default): sample ``z`` with ``theta = theta0 + L z``,
+        where ``L L^T`` is the Laplace covariance (inverse curvature) at
+        ``theta0`` (see :func:`laplace`).  The posterior in ``z`` is then
+        close to a unit Gaussian, so a short warmup suffices and trees stay
+        shallow; the window adaptation still tunes a mass matrix in ``z``
+        for what Laplace misses.  ``"pilot"``: as ``"laplace"``, then a short
+        pilot run (``pilot`` warmup steps and ``pilot`` draws per chain); the
+        final run whitens with the pilot draws' dense covariance (with mild
+        shrinkage toward its diagonal), centered on their mean.  Use it when
+        the Laplace curvature is poor (boundary MAPs, skewed mass
+        posteriors).  Any other value (None) samples ``theta`` directly.
+    chain_method : {"sequential", "vmap"}, optional
+        ``"sequential"`` (default) runs the chains one after another (one
+        model evaluation in memory at a time); ``"vmap"`` runs them together,
+        which is much faster when one log-density evaluation does not fill
+        the device (surrogates).  A vmapped step lasts as long as the
+        deepest tree among the chains.
+    chunk : int, optional
+        Number of draws per compiled ``lax.scan`` call; draws are copied to
+        host memory between chunks.  Default 100.
+    pilot : int, optional
+        Warmup steps and draws per chain of the pilot run for
+        ``precondition="pilot"``.  Default 200.
+    verbose : bool, optional
+        Print the preconditioning and per-chain timings, step sizes, mean
+        number of leapfrog steps, divergences and acceptance.  Default True.
+
+    Returns
+    -------
+    NUTSResult
+        Draws ``theta`` with shape ``(nchains, ndraws, ndim)``, their
+        physical values in ``samples``, and ``diagnostics``.  With
+        preconditioning, ``diagnostics["laplace"]`` holds ``sd`` (the
+        preconditioner's widths in ``theta``) and either ``eig_min``,
+        ``eig_max``, ``n_nonpos`` (curvature eigenvalues, ``"laplace"``) or
+        ``pilot`` (its mean leapfrogs and seconds, ``"pilot"``).
+
+    Raises
+    ------
+    ImportError
+        If blackjax is not installed.
+
+    See Also
+    --------
+    map_fit : The starting point.
+    fast_fit : NUTS on a quadratic surrogate of the model.
+    NUTSResult : The returned container.
+
+    Notes
+    -----
+    The sampled density is ``post.logdensity`` (with the transform
+    Jacobian); the whitening is linear, so it adds only a constant.  Each
+    step on the exact model evaluates the full model; see docs/fitting.md
+    for timings.
+
+    Examples
+    --------
+    >>> theta, info = map_fit(post)
+    >>> result = nuts(post, theta, nchains=4, nwarmup=500, ndraws=1000)
+    >>> result.diagnostics["rhat_max"], result.diagnostics["ess_min"]
+    >>> print(result.summary())
     """
     import blackjax
     logd_theta = jax.jit(post.logdensity)
@@ -599,6 +1363,7 @@ def nuts(post, theta0, nchains=4, nwarmup=500, ndraws=1000, seed=0, jitter=0.3,
     t_lap = time.time() - t_lap
 
     def run_chain(key):
+        """Warm up one chain; return its state, tuned parameters and step function."""
         kj, kw, ks = jax.random.split(key, 3)
         start = z0 + jitter * jax.random.normal(kj, z0.shape)
         warm = blackjax.window_adaptation(blackjax.nuts, logd, is_mass_matrix_diagonal=not dense_mass,
@@ -608,6 +1373,7 @@ def nuts(post, theta0, nchains=4, nwarmup=500, ndraws=1000, seed=0, jitter=0.3,
         kernel = jax.jit(blackjax.nuts(logd, **params).step)
 
         def one(state, k):
+            """One NUTS step; returns the new state and the per-draw outputs."""
             state, info = kernel(k, state)
             return state, (state.position, state.logdensity, info.is_divergent,
                            info.num_integration_steps, info.acceptance_rate)
@@ -615,6 +1381,7 @@ def nuts(post, theta0, nchains=4, nwarmup=500, ndraws=1000, seed=0, jitter=0.3,
         return state, params, winfo, one, ks
 
     def sample(state, one, ks):
+        """Draw ``ndraws`` samples in chunks; return positions, log-densities, divergences, steps, acceptance."""
         outs = []
         keys = jax.random.split(ks, ndraws)
         scan = jax.jit(lambda s, k: jax.lax.scan(one, s, k))
@@ -656,23 +1423,117 @@ def nuts(post, theta0, nchains=4, nwarmup=500, ndraws=1000, seed=0, jitter=0.3,
 
 # ---------------------------------------------------------------- fast fitting
 class BasisExpansion:
-    """Second-order expansion of a model's basis around a point in the
-    non-linear parameters x = (dmod, av, alpha..., fb), in physical units:
+    """Quadratic surrogate of a model: its basis expanded to second order.
+
+    Around a point ``x0`` in the free non-linear parameters ``x = (dmod, av,
+    alpha..., fb, zp...)``, in physical units, each component's basis
+    diagram is approximated by
 
         B_k(x) ~ B_k(x0) + sum_i J_ki dx_i + 1/2 sum_ij H_kij dx_i dx_j
 
-    hess = sum_k mass_k B_k is then one matrix-vector product over the
-    (features x components, bins) table, microseconds to a millisecond
-    instead of re-depositing millions of points.  The CIC deposition is
-    piecewise linear, so autodiff second derivatives are zero almost
-    everywhere; method="fd" (default) takes J and H from finite differences
-    of the basis over steps h (default 0.01 mag in dmod and av): the slope
-    and curvature of the model on the scale the posterior explores, from
-    1 + 2n + n(n-1) basis evaluations.  method="jac" uses the exact tangent
-    (jacfwd) and differences of it (slower).  Second-order terms are kept for
-    the parameters in ``second_order`` (all pairs that involve one of them).
+    and stored as a table of shape ``(features x components, bins)``.  The
+    model ``hess = sum_k mass_k B_k`` is then one matrix-vector product,
+    microseconds to a millisecond instead of re-depositing millions of
+    points, which makes MAP and NUTS on the surrogate cheap.  Because the
+    surrogate is a polynomial, its exact autodiff Hessians are meaningful
+    (``smooth = True``); it is only accurate near ``x0``, which is why
+    :func:`fast_fit` re-expands it as the fit moves and checks it against
+    the exact model.
 
-    Drop-in for CMDModel in Posterior (``post.with_model(BasisExpansion(...))``).
+    It is a drop-in replacement for a CMDModel in a :class:`Posterior`:
+    ``post.with_model(BasisExpansion(post.model, params0, post.fit))``.
+
+    Parameters
+    ----------
+    model : object
+        The exact model; only ``model.basis(params)`` is used, returning
+        shape ``(ncomp, *hess_shape)`` (templates included).
+    params0 : dict
+        Physical parameters at the expansion point: every non-linear
+        parameter the model needs (``"mass"`` is ignored), e.g. from
+        ``post.unpack(theta)[0]``.
+    fit : sequence of str, optional
+        The non-linear parameters to expand in (any of ``NONLIN``; ``NONLIN``
+        order is used).  The others are held at their ``params0`` values.
+        Default ``FIT_DEFAULT``.
+    h : dict, optional
+        Finite-difference step per parameter name, in physical units (mag for
+        ``dmod``, ``av`` and ``zp``; dimensionless for ``alpha`` and
+        ``fb``), overriding ``H_DEFAULT`` = ``dict(dmod=0.01, av=0.01,
+        alpha=0.03, fb=0.03, zp=0.01)``.  For ``method="jac"`` it is the
+        step of the differences of the tangent.
+    second_order : iterable of str, optional
+        Parameters that get second-order terms: their diagonal terms and all
+        cross terms that involve at least one of them.  An empty tuple gives
+        a first-order (linear) expansion.  Default ``NONLIN`` (all).
+    method : {"fd", "jac"}, optional
+        ``"fd"`` (default): ``J`` and ``H`` from central finite differences
+        of the basis over steps ``h``.  ``"jac"`` (any other value): the
+        exact tangent (``jax.jacfwd``) for ``J`` and central differences of
+        it for ``H`` (slower).
+    trim : bool, optional
+        Keep only the bins that some component can reach (where any feature
+        is above 1e-9 of its maximum); the others are constant zero.  Default
+        True.
+    zp_free : sequence of int, optional
+        Indices of the bands whose zero point is expanded in when ``"zp"`` is
+        in ``fit`` (default: all bands); use ``Posterior.zp_free``.
+    dtype : jax dtype, optional
+        Floating-point type of the table.  Default ``jnp.float32``.
+
+    Attributes
+    ----------
+    H_DEFAULT : dict
+        Default finite-difference steps (class attribute).
+    smooth : bool
+        True: exact autodiff Hessians of this model are meaningful (see
+        :func:`curvature`).
+    fit : tuple of str
+        Expanded parameters.
+    p0 : dict
+        The non-mass parameters at the expansion point.
+    keys : list of tuple
+        ``(name, index)`` of each expansion coordinate (``index`` is None for
+        scalar parameters); its length ``n`` is the number of coordinates.
+    x0 : jax.Array, shape ``(n,)``
+        The expansion point.
+    pairs, pair_c : list
+        The ``(i, j)`` index pairs (``i <= j``) of the second-order terms and
+        their coefficients (0.5 on the diagonal, 1 off it).
+    nfeat : int
+        Number of features: 1 + n + ``len(pairs)``.
+    ncomp, nbins : int
+        Number of components and of Hess bins.
+    shape : tuple
+        Shape of one Hess diagram.
+    active : jax.Array of int32
+        Indices of the kept (flattened) bins; ``nactive`` is their number.
+    C2 : jax.Array, shape ``(nfeat * ncomp, nactive)``
+        The coefficient table.
+    build_seconds : float
+        Wall time spent building the expansion.
+
+    See Also
+    --------
+    fast_fit : The fitter built on this surrogate.
+    check_surrogate : Compare a surrogate posterior with the exact one.
+
+    Notes
+    -----
+    The CIC deposition is piecewise linear, so its autodiff second
+    derivatives are zero almost everywhere.  The default ``method="fd"``
+    instead takes the slope and curvature of the model on the scale the
+    posterior explores (steps ``h``, by default 0.01 mag in ``dmod`` and
+    ``av``), from 1 + 2n + n(n-1) basis evaluations when every pair has a
+    second-order term (31 for 5 parameters), or 1 + 2n for a first-order
+    expansion.
+
+    Examples
+    --------
+    >>> p0, _ = post.unpack(theta)
+    >>> sur = BasisExpansion(post.model, p0, post.fit, zp_free=post.zp_free)
+    >>> post_s = post.with_model(sur)
+    >>> theta_s, info = map_fit(post_s, theta)
     """
     H_DEFAULT = dict(dmod=0.01, av=0.01, alpha=0.03, fb=0.03, zp=0.01)
     smooth = True                 # exact autodiff Hessians are meaningful (see curvature())
@@ -756,26 +1617,73 @@ class BasisExpansion:
         self.build_seconds = time.time() - t0
 
     def _x(self, params):
+        """Expansion coordinates ``(n,)`` of a physical parameter dict, in ``keys`` order."""
         return jnp.stack([jnp.asarray(params[f])[j] if j is not None else jnp.asarray(params[f]).reshape(())
                           for f, j in self.keys])
 
     def _params(self, x):
+        """Physical parameter dict at coordinates ``x`` (``p0`` with the expanded entries replaced)."""
         p = dict(self.p0)
         for i, (f, j) in enumerate(self.keys):
             p[f] = p[f].at[j].set(x[i]) if j is not None else x[i]
         return p
 
     def features(self, params):
+        """Feature vector of the expansion at ``params``.
+
+        With ``dx = x - x0`` the features are ``[1, dx_1 ... dx_n, c_p dx_i
+        dx_j for each pair p = (i, j)]``, with ``c_p`` from ``pair_c``; the
+        surrogate basis is this vector times the coefficient table.
+
+        Parameters
+        ----------
+        params : dict
+            Physical parameters; the expanded ones are read (``"mass"`` and
+            others are ignored).
+
+        Returns
+        -------
+        jax.Array, shape ``(nfeat,)``
+            The features, in the dtype of the table.
+        """
         d = self._x(params).astype(self.C2.dtype) - self.x0
         return jnp.concatenate([jnp.ones(1, d.dtype), d, self._pc * d[self._pi] * d[self._pj]])
 
     def basis(self, params):
+        """Surrogate basis: one Hess diagram per unit mass for each component.
+
+        Parameters
+        ----------
+        params : dict
+            Physical parameters (masses are not needed).
+
+        Returns
+        -------
+        jax.Array, shape ``(ncomp, *shape)``
+            The expanded basis diagrams; bins dropped by ``trim`` are 0.
+        """
         phi = self.features(params)
         b = (phi @ self.C2.reshape(self.nfeat, -1)).reshape(self.ncomp, -1)
         out = jnp.zeros((self.ncomp, self.nbins), b.dtype).at[:, self.active].set(b)
         return out.reshape((self.ncomp,) + tuple(self.shape))
 
     def hess(self, params):
+        """Surrogate expected Hess diagram, ``sum_k mass_k B_k(x)``.
+
+        Computed as a single product of the mass-weighted features with the
+        coefficient table.
+
+        Parameters
+        ----------
+        params : dict
+            Physical parameters, including ``"mass"``, shape ``(ncomp,)``, in
+            Msun.
+
+        Returns
+        -------
+        jax.Array, shape ``shape``
+            Expected counts per bin (without background).
+        """
         phi = self.features(params)
         w = (phi[:, None] * jnp.asarray(params["mass"], phi.dtype)[None]).ravel()
         out = jnp.zeros(self.nbins, w.dtype).at[self.active].set(w @ self.C2)
@@ -783,10 +1691,50 @@ class BasisExpansion:
 
 
 def check_surrogate(post, post_s, theta, ncheck=100, seed=0, npull=5):
-    """Compare the surrogate posterior post_s with the exact one at ncheck draws
-    (theta: (..., ndim)).  Importance weights w = p_exact / p_surrogate give
-    the effective sample fraction (1 = perfect); pulls are
-    |hess_exact - hess_surrogate| / sqrt(model) per bin at a few draws."""
+    """Check a surrogate posterior against the exact one at posterior draws.
+
+    At ``ncheck`` draws picked at random (without replacement) from
+    ``theta``, both log-densities are evaluated.  The importance weights
+    ``w = p_exact / p_surrogate`` give the effective sample fraction
+    ``(sum w)**2 / (n sum w**2)``: 1 means the surrogate draws are as good
+    as exact ones, and small values mean the surrogate posterior is off.
+    At the first ``npull`` of those draws the Hess diagrams are also
+    compared bin by bin through the pulls
+    ``abs(hess_exact - hess_surrogate) / sqrt(model)``, with ``model`` the
+    exact expected counts plus background (floored at 1e-3).
+
+    Parameters
+    ----------
+    post : Posterior
+        Posterior with the exact model.
+    post_s : Posterior
+        The surrogate posterior, with the same ``theta`` layout (e.g.
+        ``post.with_model(BasisExpansion(...))``).
+    theta : array_like, shape ``(..., ndim)``
+        Draws, e.g. ``NUTSResult.theta`` with shape ``(nchains, ndraws,
+        ndim)``.
+    ncheck : int, optional
+        Number of draws at which to compare the log-densities (capped at the
+        number of draws).  Default 100.
+    seed : int, optional
+        Seed for picking the draws.  Default 0.
+    npull : int, optional
+        Number of those draws at which to compute the pulls.  Default 5.
+
+    Returns
+    -------
+    dict
+        ``n`` (draws used), ``ess_frac`` (importance effective sample
+        fraction), ``dlnp_mean``, ``dlnp_sd`` and ``dlnp_range`` (mean,
+        standard deviation and ``[min, max]`` of ln p_exact - ln
+        p_surrogate), ``max_pull`` and ``rms_pull`` (over all bins of the
+        pull draws), and ``seconds`` (wall time).
+
+    Examples
+    --------
+    >>> chk = check_surrogate(post, post_s, result.theta)
+    >>> chk["ess_frac"], chk["max_pull"]
+    """
     t0 = time.time()
     flat = np.asarray(theta).reshape(-1, post.ndim)
     rng = np.random.default_rng(seed)
@@ -810,24 +1758,125 @@ def check_surrogate(post, post_s, theta, ncheck=100, seed=0, npull=5):
 
 def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, second_order=NONLIN, nchains=4, nwarmup=300, ndraws=500,
              seed=0, ncheck=100, min_ess_frac=0.5, chain_method="vmap", map_kw=None, verbose=True, **nuts_kw):
-    """MAP and NUTS on a BasisExpansion surrogate of post.model.
+    """Fit a posterior quickly: MAP and NUTS on a :class:`BasisExpansion` surrogate.
+
+    Every evaluation of the exact CMD model re-deposits millions of points,
+    which makes :func:`map_fit` plus :func:`nuts` on it slow.  ``fast_fit``
+    instead works on a quadratic surrogate of ``post.model`` that is
+    re-expanded as the fit moves, and checks the final draws against the
+    exact model:
 
     1. EM masses at the start (one exact basis evaluation).
     2. Repeat: expand the basis at the current point, MAP on the surrogate
-       (cheap), until the non-linear parameters move by < ``conv`` Laplace
-       sigmas (a Gauss-Newton-like outer loop; 3-5 rounds).  Rounds use a
-       first-order expansion (11 basis evaluations instead of 31) until the
-       move drops below ``linear_until`` sigmas.
+       (cheap), until the non-linear parameters move by less than ``conv``
+       Laplace sigmas (a Gauss-Newton-like outer loop; 3-5 rounds).  Rounds
+       use a first-order expansion (11 basis evaluations instead of 31 for
+       5 parameters) until the move drops below ``linear_until`` sigmas;
+       once a round is quadratic, all later rounds are.  First-order rounds
+       difference over wider steps (``h`` times ``clip(move / 4, 1, 8)``):
+       far from the optimum this is a secant over the range still to move
+       (the default ``h`` is ~4 posterior sigmas in ``dmod``).  A trust
+       region limits each move (see ``trust``); a clipped move re-solves the
+       masses with EM on the exact basis.  The last allowed round is always
+       quadratic.
     3. NUTS on the surrogate posterior (Laplace-preconditioned, vmapped
-       chains).
-    4. Check against the exact model at ``ncheck`` draws; if the importance
-       effective sample fraction is below ``min_ess_frac``, re-expand at the
-       posterior mean and sample again (once).
+       chains by default).
+    4. Check against the exact model at ``ncheck`` draws
+       (:func:`check_surrogate`); if the importance effective sample fraction
+       is below ``min_ess_frac``, re-expand at the posterior mean and sample
+       again (once, from the same MAP point, with ``seed + 1``).
 
-    Returns (NUTSResult, info); info["post"] is the final surrogate posterior,
-    and the exact-model check is in result.diagnostics["surrogate"].
-    info["ok"] is False when the outer loop did not converge or the check
-    still fails after the refresh: then use map_fit + nuts on the exact model.
+    Parameters
+    ----------
+    post : Posterior
+        Posterior with the exact model.  At least one non-linear parameter
+        must be free.
+    nrefresh : int, optional
+        Maximum number of expansion + MAP rounds.  Default 8.
+    conv : float, optional
+        Convergence threshold: the largest move of a non-mass parameter in a
+        quadratic, unclipped round, in units of its Laplace sigma.  Default
+        0.2.
+    linear_until : float, optional
+        Use first-order expansions until the largest move drops below this
+        many sigmas.  Default 3.0.
+    trust : float, optional
+        Trust-region size.  The expansion is only good to about ``trust``
+        steps ``h`` from its center; if the surrogate's optimum moves a
+        parameter further than that and also further than ``trust``
+        posterior sigmas (weakly constrained parameters such as alpha_0 may
+        move freely), the whole move is scaled down uniformly until no
+        parameter exceeds both limits.  The sigma limit is halved after a
+        round with a non-finite result.  Default 2.0.
+    h : dict, optional
+        Finite-difference steps overriding ``BasisExpansion.H_DEFAULT``
+        (physical units: mag for ``dmod``, ``av``, ``zp``).
+    second_order : iterable of str, optional
+        Parameters with second-order terms in the quadratic rounds (see
+        :class:`BasisExpansion`).  Default ``NONLIN`` (all).
+    nchains, nwarmup, ndraws : int, optional
+        NUTS chains, warmup steps and draws per chain.  Defaults 4, 300, 500.
+    seed : int, optional
+        Seed for NUTS and for picking the check draws.  Default 0.
+    ncheck : int, optional
+        Number of draws for the exact-model check; 0 or None skips it (then
+        ``info["ok"]`` is False).  Default 100.
+    min_ess_frac : float, optional
+        Minimum importance effective sample fraction for the check to pass.
+        Default 0.5.
+    chain_method : {"vmap", "sequential"}, optional
+        How :func:`nuts` runs the chains.  Default ``"vmap"`` (fast for a
+        surrogate).
+    map_kw : dict, optional
+        Extra keyword arguments of :func:`map_fit` for the surrogate MAP
+        rounds, updating the defaults ``dict(maxiter=30, newton_iter=30)``
+        (the surrogate's exact Hessian is cheap: a few L-BFGS steps, then
+        Newton).
+    verbose : bool, optional
+        Print the progress of each round, the sampling and the check.
+        Default True.
+    **nuts_kw
+        Further keyword arguments passed to :func:`nuts` (e.g.
+        ``precondition``, ``target_accept``).
+
+    Returns
+    -------
+    result : NUTSResult
+        The draws from the (final) surrogate posterior.
+        ``result.diagnostics["surrogate"]`` holds the exact-model check (or
+        None) and ``result.diagnostics["fast"]`` a copy of ``info`` without
+        ``"post"``.
+    info : dict
+        ``rounds`` (one dict per completed round: ``quadratic``, ``hscale``,
+        ``clipped``, ``build_seconds``, ``map_seconds``, ``map_iter``,
+        ``dz_max``, ``neg_logpost``), ``map_seconds`` (time to the end of the
+        outer loop), ``total_seconds``, ``refreshed`` (whether the
+        re-expansion at the posterior mean was needed), ``converged``,
+        ``ok``, ``nfeat`` (features of the final surrogate), ``theta_map``
+        (the final MAP point, list) and ``post`` (the final surrogate
+        posterior).  ``ok`` is False when the outer loop did not converge or
+        the check still fails after the refresh: then use :func:`map_fit` and
+        :func:`nuts` on the exact model.
+
+    See Also
+    --------
+    BasisExpansion : The surrogate.
+    check_surrogate : The exact-model check.
+    map_fit, nuts : The exact-model alternative.
+
+    Notes
+    -----
+    The draws come from the surrogate posterior; the check measures how
+    close it is to the exact one.  The methods and their validation on mock
+    data are described in docs/fitting.md.
+
+    Examples
+    --------
+    >>> result, info = fast_fit(post)
+    >>> if not info["ok"]:
+    ...     theta, _ = map_fit(post)
+    ...     result = nuts(post, theta)
+    >>> result.diagnostics["surrogate"]["ess_frac"]
     """
     t0 = time.time()
     p = dict(post.start)
@@ -840,6 +1889,7 @@ def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, se
     h0 = dict(BasisExpansion.H_DEFAULT, **(h or {}))
 
     def expand(th, so=second_order, hscale=1.0):
+        """Build a surrogate at theta th (steps scaled by hscale); return it and its posterior."""
         pn, _ = post.unpack(th)
         sur = BasisExpansion(post.model, pn, post.fit, h={k: v * hscale for k, v in h0.items()}, second_order=so,
                              zp_free=post.zp_free)
@@ -856,7 +1906,7 @@ def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, se
         sur, ps = expand(theta, second_order if quad else (), hs)
         # the surrogate's exact Hessian is cheap: a few L-BFGS steps, then Newton
         th_new, minfo = map_fit(ps, theta, **dict(dict(maxiter=30, newton_iter=30), **(map_kw or {})))
-        # trust region: the expansion is only good to ~2 steps h from its centre; if the
+        # trust region: the expansion is only good to ~2 steps h from its center; if the
         # surrogate's optimum is further (and further than 2 posterior sigmas: weakly
         # constrained parameters such as alpha_0 may move freely), go part of the way
         # and re-solve the masses (EM)
@@ -924,9 +1974,15 @@ def fast_fit(post, nrefresh=8, conv=0.2, linear_until=3.0, trust=2.0, h=None, se
 
 def _nuts_vmap(logd, z0, keys, nwarmup, ndraws, jitter, dense_mass, target_accept, max_tree_depth,
                chunk, verbose):
-    """All chains at once: window adaptation and NUTS steps vmapped over chains
-    (each chain keeps its own step size and mass matrix).  A vmapped NUTS step
-    lasts as long as the deepest tree among the chains."""
+    """Run all NUTS chains at once, vmapped (backend of ``nuts(chain_method="vmap")``).
+
+    Window adaptation and NUTS steps are vmapped over chains (each chain
+    keeps its own step size and mass matrix).  A vmapped NUTS step lasts as
+    long as the deepest tree among the chains.  Returns ``(res, steps,
+    warmup_seconds, sample_seconds)``: per-chain output lists (positions,
+    log-densities, divergences, integration steps, acceptance), step sizes,
+    and one-element timing lists.
+    """
     import blackjax
     from blackjax.mcmc import nuts as _nuts
     nch = keys.shape[0]
@@ -942,6 +1998,7 @@ def _nuts_vmap(logd, z0, keys, nwarmup, ndraws, jitter, dense_mass, target_accep
     step_size, imm = params["step_size"], params["inverse_mass_matrix"]
 
     def one(states, k):
+        """One vmapped NUTS step of all chains; returns the states and per-draw outputs."""
         ks = jax.random.split(k, nch)
         states, info = jax.vmap(lambda k_, s_, e_, m_: kernel(k_, s_, logd, e_, m_, max_num_doublings=max_tree_depth))(
             ks, states, step_size, imm)

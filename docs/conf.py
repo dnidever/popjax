@@ -33,7 +33,7 @@ myst_enable_extensions = ["colon_fence", "dollarmath", "deflist"]
 myst_heading_anchors = 3
 # the technical notes link to scripts outside docs/ (benchmarks/...), which
 # are not Sphinx documents
-suppress_warnings = ["myst.xref_missing", "myst.header"]
+suppress_warnings = ["myst.xref_missing", "myst.header", "ref.python"]
 
 autodoc_member_order = "bysource"
 autodoc_default_options = {"members": True, "undoc-members": False, "show-inheritance": False}
@@ -41,6 +41,9 @@ autodoc_typehints = "description"
 autodoc_mock_imports = ["optax", "blackjax", "matplotlib"]
 napoleon_google_docstring = False
 napoleon_numpy_docstring = True
+# Attributes sections become fields of the class entry, not separate objects
+# (dataclass fields are already listed by autodoc)
+napoleon_use_ivar = True
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
