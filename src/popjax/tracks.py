@@ -40,7 +40,7 @@ MIST_ZAMS = 202
 
 
 def read_track_eep(filename, cols=TRACK_COLS):
-    """Read one MIST ``.track.eep`` file -> dict(initial_mass, Yinit, Zinit, feh, afe, vvcrit, **cols)."""
+    """Read one MIST ``.track.eep`` file -> ``dict(initial_mass, Yinit, Zinit, feh, afe, vvcrit, **cols)``."""
     out = {}
     names = None
     with open(filename) as f:

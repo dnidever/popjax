@@ -2,6 +2,10 @@
 
 # popjax
 
+[![Documentation Status](https://readthedocs.org/projects/popjax/badge/?version=latest)](https://popjax.readthedocs.io/en/latest/)
+
+Documentation: https://popjax.readthedocs.io
+
 Fast, differentiable synthetic stellar populations in JAX (SFH, IMF, binaries, isochrone corrections) for fitting CMDs.
 
 popjax is a new, standalone code. It replaces the precomputed Monte Carlo
