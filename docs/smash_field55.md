@@ -340,4 +340,23 @@ smash_field55.py fit --grid work_parsec/fine/parsec_hb.npz --comp-shift -0.4 --q
   separate model physics from method.
 * HB: a mass-loss spread for PARSEC (`hb_spread` should work, since the
   PARSEC HB grid has the same layout; untested).
-* Free IMF with the improved model (running).
+* Free IMF: still not usable (below). Keep Kroupa fixed.
+
+### Free IMF with the improved model
+
+Two fits freed both IMF slopes (α₁ below 0.5 M☉, α₂ above):
+
+| run | model | PLR (MAP) | fixed-IMF PLR | α MAP | posterior α₁ (16/50/84) | ok |
+|---|---|---|---|---|---|---|
+| pf_q0.7_imf | fine PARSEC, q≥0.7, no wings | 60,487 | 59,719 | 1.86, 2.13 | 4.38 / 4.42 / 4.46 | False |
+| best_imf | + 10% wings at 5σ | 41,171 | 39,448 | 2.08, 2.37 | 1.16 / 1.46 / 1.84 | False |
+
+Freeing the IMF made the MAP *worse* in both cases, which a nested model
+cannot do if the optimizer converges. The surrogate posterior also
+disagrees with the MAP (α₁ 4.4 vs 1.9 in pf_q0.7_imf), and the stellar
+mass goes to 8.8e7 M☉ (11× the fixed-IMF value). The data constrain the
+mass function only over ~0.75–1.0 M☉ (the MS reaches i ≈ 23.5), so α₁ is
+degenerate with the SFH normalization and the fast_fit surrogate does not
+handle that ridge. The fixed-Kroupa fits stay the reference. Each free-IMF
+fit took 3.3–3.6 h on 32 cores, versus ~0.4 h fixed.
+
