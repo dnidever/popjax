@@ -52,8 +52,7 @@ def _toy_bc():
     return BCTable(lt, lg, fe, av, bc, ["b1", "b2"], dtype=jnp.float64)
 
 
-def test_bc_reproduces_linear_functions():
-    jax.config.update("jax_enable_x64", True)
+def test_bc_reproduces_linear_functions(x64):
     t = _toy_bc()
     x = (np.array([3.6, 3.75, 3.9]), np.array([1.3, 2.7, 4.5]), np.array([-1.7, -0.2, 0.3]), np.array([0.0, 0.7, 1.9]))
     exp = np.stack([0.1 * x[2] - 1.2 * x[3] + 3 * (x[0] - 3.7) + 0.05 * x[1], -0.8 * x[3] + 0.02 * x[1] + x[2]], -1)
@@ -61,8 +60,7 @@ def test_bc_reproduces_linear_functions():
         np.testing.assert_allclose(np.asarray(t(*x, cubic_tg=cubic)), exp, atol=1e-10)
 
 
-def test_bc_grad_and_jit():
-    jax.config.update("jax_enable_x64", True)
+def test_bc_grad_and_jit(x64):
     t = _toy_bc()
     f = jax.jit(lambda lte: t(lte, 3.0, -0.5, 0.2)[..., 0].sum())
     g = jax.grad(f)(jnp.array([3.65, 3.8]))

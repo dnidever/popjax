@@ -1,10 +1,13 @@
 import numpy as np
 import jax
 import jax.numpy as jnp
+import pytest
 
-jax.config.update("jax_enable_x64", True)
+from popjax.isogrid import EEPGrid
 
-from popjax.isogrid import EEPGrid  # noqa: E402
+# every test here compares to ~1e-10, so all of them run in 64-bit mode
+# (the x64 fixture in conftest.py turns it back off afterwards)
+pytestmark = pytest.mark.usefixtures("x64")
 
 
 def make_grid(f):
