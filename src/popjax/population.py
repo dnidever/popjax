@@ -57,6 +57,15 @@ def upsample_isochrone(vals, iq, nsub):
     return out
 
 
+def upsample_columns(arr, nsub):
+    """(neep, n) per-EEP columns -> (neep*nsub, n), sampled like ``upsample_isochrone``."""
+    neep = arr.shape[0]
+    j = (jnp.arange(nsub) + 0.5) / nsub - 0.5
+    pos = jnp.clip((jnp.arange(neep)[:, None] + j[None, :]).ravel(), 0, neep - 1)
+    e = jnp.arange(neep, dtype=arr.dtype)
+    return jax.vmap(lambda y: jnp.interp(pos, e, y), in_axes=1, out_axes=1)(arr)
+
+
 def _flux(m):
     return 10 ** (-0.4 * m)
 
@@ -83,8 +92,12 @@ class SSPPoints:
     bands: tuple
 
     @classmethod
-    def build(cls, vals, iq, mh, bct: BCTable, bands=None, nsub=4, nq=10, qmin=0.1, av_ref=0.5):
+    def build(cls, vals, iq, mh, bct: BCTable, bands=None, nsub=4, nq=10, qmin=0.1, av_ref=0.5, mags_eep=None):
         """From one isochrone ``vals`` (neep, nq) of initial [Fe/H] ``mh``.
+
+        ``mags_eep`` (neep, nb): the model set's own absolute magnitudes at
+        A_V = 0 in ``bands`` order, used instead of the BC tables for M0 (the
+        extinction coefficients still come from the BC tables).
 
         vmap over (vals, mh) for many isochrones.
         """
@@ -95,6 +108,8 @@ class SSPPoints:
         M0 = bct.mags(u["logTe"], u["logL"], u["logg"], feh, 0.0)[..., ib]
         Mr = bct.mags(u["logTe"], u["logL"], u["logg"], feh, av_ref)[..., ib]
         k = (Mr - M0) / av_ref
+        if mags_eep is not None:
+            M0 = upsample_columns(mags_eep, nsub)
         # secondaries: interpolate the primaries' photometry in log initial mass
         edges = jnp.linspace(qmin, 1.0, nq + 1)
         q = 0.5 * (edges[1:] + edges[:-1])

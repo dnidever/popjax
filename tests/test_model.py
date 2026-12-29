@@ -132,3 +132,25 @@ def test_hb_spread_conserves_numbers_and_smears():
     assert (h1 > 1e-3 * h1.max()).sum() > (h0 > 1e-3 * h0.max()).sum()
     gr = jax.grad(lambda d: m1.hess(dict(p, dmod=d)).sum())(18.5)
     assert np.isfinite(float(gr))
+
+
+def test_grid_photometry_matches_bc_when_mags_agree():
+    """photometry='grid' with tabulated mags equal to the BC-table mags gives the same Hess diagram."""
+    g = _toy_grid()
+    bct = _toy_bc()
+    v = np.asarray(g.values)
+    q = {k: v[..., i] for i, k in enumerate(g.quantities)}
+    mags = np.zeros(v.shape[:3] + (2,))
+    for j, m in enumerate(np.asarray(g.mh)):
+        mags[:, j] = np.asarray(bct.mags(jnp.asarray(q["logTe"][:, j]), jnp.asarray(q["logL"][:, j]),
+                                         jnp.asarray(q["logg"][:, j]), jnp.float32(m), 0.0))
+    gm = EEPGrid(g.logage, g.mh, v, mags=mags, magnames=["DECAM_B1MAG", "DECAM_B2MAG"], segments=g.segments)
+    hg = HessGrid(color_range=(-1.0, 2.0), dcolor=0.1, mag_range=(14.0, 26.0), dmag=0.2,
+                  blue="b1", red="b2", step=0.05, pad=1.0)
+    R = Response.gaussian(hg, lambda m: 0.05 + 0 * m, lambda m: 0.05 + 0 * m)
+    comps = [(9.0, 9.5, -1.0), (9.5, 10.0, -0.5)]
+    p = _params([1e4, 3e4])
+    h_bc = np.asarray(CMDModel(gm, bct, R, comps, nsub=2, nq=3).hess(p))
+    h_grid = np.asarray(CMDModel(gm, bct, R, comps, nsub=2, nq=3, photometry="grid").hess(p))
+    assert h_bc.sum() > 10
+    np.testing.assert_allclose(h_grid, h_bc, rtol=2e-3, atol=1e-3 * h_bc.max())

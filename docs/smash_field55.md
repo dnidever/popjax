@@ -42,9 +42,11 @@ reference solution (`thestorm_sol_vs_time.out`, BaSTI-IAC mother file) are in
   puts more mass at 7–10 Gyr and less at 12–14 Gyr.
 * **Mean [Fe/H]:** follows the same age–metallicity trend as thestorm's
   log(Z/0.0152), but 0.3–0.5 dex lower at all ages.
-  * Part of this is just definitions: thestorm's Z is total metals in
-    BaSTI's α-enhanced mixture, while popjax uses solar-scaled MIST [Fe/H].
-  * The rest is the colour offset described below.
+  * It is not a matter of definitions: thestorm uses the solar-scaled
+    BaSTI-IAC set (P00O1D1E1Y247), where [Fe/H] = 0 is Z ≈ 0.0150, so its
+    log(Z/0.0152) is BaSTI's [Fe/H] to ~0.01 dex. (An earlier version of
+    this note blamed an α-enhanced mixture; the mother file is solar-scaled.)
+  * Most of it is the colour offset described below (MIST RGB colour).
 
 ![SFH vs thestorm](figures/smash/sfh_vs_thestorm_base.png)
 
@@ -312,9 +314,9 @@ youngest ages.
 **Comparison with thestorm (BaSTI).** The cumulative SFH agrees to ~0.02
 back to 6 Gyr (t50 5.7 vs 5.6 Gyr). Older than 8 Gyr popjax forms less:
 t90 10.1 vs 12.9 Gyr, and ~2% vs ~9% of the mass in the oldest bin (13–13.9 Gyr). [Fe/H]
-is still 0.4–0.6 dex below thestorm's log(Z/0.0152) at all ages; part of
-that is the definition (PARSEC [M/H] vs BaSTI Z with its own Z☉), part is
-the different isochrones.
+is still 0.4–0.6 dex below thestorm's log(Z/0.0152) at all ages. That is
+not a definitions effect (log(Z/0.0152) is BaSTI-IAC's [Fe/H] to ~0.01 dex),
+so it comes from the isochrones and photometry; see the BaSTI refit below.
 
 **What is left** (PLR 35k): the faint red residuals at i > 22 (field /
 galaxies), the HB (2.4k; PARSEC has one η), and the MS just below the old

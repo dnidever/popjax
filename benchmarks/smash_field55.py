@@ -125,7 +125,7 @@ def setup(a):
     bct = BCTable.load(a.bc)
     t0 = time.time()
     model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=a.qmin, templates=T,
-                     hb_spread=a.hb_spread, hb_nodes=a.hb_nodes)
+                     hb_spread=a.hb_spread, hb_nodes=a.hb_nodes, photometry=a.photometry)
     info = dict(nstars=int(len(obs["g"])), nstars_in_hess=float(data.sum()), g50=g50, i50=i50,
                 err_coef_g=cg.tolist(), err_coef_i=ci.tolist(), err_floor=floor, field_stars=int(len(fg)),
                 field_in_hess=float(T.sum()), ntemplates=int(len(T)), ebv_median=float(np.median(obs["ebv"])), build_seconds=time.time() - t0,
@@ -315,6 +315,8 @@ def main():
     ap.add_argument("--fb", type=float, default=0.5, help="binary fraction (start value, or fixed)")
     ap.add_argument("--free-fb", action="store_true", help="fit fb (flat on [0,1]) with the IMF fixed")
     ap.add_argument("--qmin", type=float, default=0.1, help="minimum binary mass ratio (flat q in [qmin, 1])")
+    ap.add_argument("--photometry", choices=("bc", "grid"), default="bc",
+                    help="model mags from the MIST BC tables (bc) or the grid's own mags (grid, e.g. BaSTI/PARSEC DECam)")
     ap.add_argument("--hb-spread", type=float, default=0.0, help="HB mass-loss spread (Msun), CMDModel(hb_spread=)")
     ap.add_argument("--hb-nodes", type=int, default=4)
     ap.add_argument("--zp-g", type=float, default=0.0, help="fixed zero-point offset added to model g")

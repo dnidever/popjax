@@ -62,7 +62,10 @@ def components_grid(logage_edges, fehs):
 class CMDModel:
     def __init__(self, eepgrid, bct, response, components, nsub=4, nq=10, qmin=0.1, av_ref=0.5,
                  imf_breaks=(0.08, 0.5, 300.0), imf_mnorm=(0.08, 100.0), sub_logage=None, templates=None,
-                 build_chunk=256, hb_spread=0.0, hb_nodes=4, hb_taper=(1.8, 2.2)):
+                 build_chunk=256, hb_spread=0.0, hb_nodes=4, hb_taper=(1.8, 2.2), photometry="bc"):
+        """``photometry``: "bc" (magnitudes from the BC tables ``bct``, any grid) or
+        "grid" (the EEP grid's own tabulated magnitudes, e.g. BaSTI's or PARSEC's
+        DECam mags; extinction coefficients still from ``bct``)."""
         self.response = response
         self.templates = None if templates is None else jnp.asarray(np.asarray(templates), jnp.float32)
         if self.templates is not None and self.templates.ndim == 2:
@@ -97,7 +100,19 @@ class CMDModel:
         # build in chunks of isochrones (the BC interpolation of all points at
         # once can need >100 GB for a few thousand isochrones); fixed chunk
         # size so it compiles once
-        build = jax.jit(jax.vmap(lambda x, y: SSPPoints.build(eepgrid(x, y), iq, y, bct, bands, nsub, nq, qmin, av_ref)))
+        self.photometry = photometry
+        if photometry == "grid":
+            if eepgrid.mags is None:
+                raise ValueError("photometry='grid' needs an EEP grid with magnitudes")
+            names = [str(n).upper() for n in eepgrid.magnames]
+            want = [f"DECAM_{b.split('_')[-1].upper()}MAG" for b in bands]
+            imag = jnp.array([names.index(w) for w in want])
+            build = jax.jit(jax.vmap(lambda x, y: SSPPoints.build(eepgrid(x, y), iq, y, bct, bands, nsub, nq, qmin, av_ref,
+                                                                  mags_eep=eepgrid.interp_mags(x, y)[:, imag])))
+        elif photometry == "bc":
+            build = jax.jit(jax.vmap(lambda x, y: SSPPoints.build(eepgrid(x, y), iq, y, bct, bands, nsub, nq, qmin, av_ref)))
+        else:
+            raise ValueError(f"photometry must be 'bc' or 'grid', not {photometry!r}")
 
         def build_all(X, Y):
             n = len(X)
