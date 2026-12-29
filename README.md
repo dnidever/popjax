@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo/popjax_logo.svg" alt="popjax logo" width="220"></p>
+<p align="center"><img src="docs/logo/popjax_logo.png" alt="popjax logo" width="220"></p>
 
 # popjax
 
