@@ -2,9 +2,9 @@
 
 # popjax
 
-[![Documentation Status](https://readthedocs.org/projects/popjax/badge/?version=latest)](https://popjax.readthedocs.io/en/latest/)
-
-Documentation: https://popjax.readthedocs.io
+Documentation: build it locally with `pip install -e ".[docs]"` and
+`sphinx-build -b html docs docs/_build/html`, then open
+`docs/_build/html/index.html`.
 
 Fast, differentiable synthetic stellar populations in JAX (SFH, IMF, binaries, isochrone corrections) for fitting CMDs.
 

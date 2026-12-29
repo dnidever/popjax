@@ -20,7 +20,6 @@ docs = ["sphinx>=7.2", "myst-parser>=2.0", "furo>=2024.1", "sphinx-copybutton>=0
 
 [project.urls]
 Homepage = "https://github.com/dnidever/popjax"
-Documentation = "https://popjax.readthedocs.io"
 
 [tool.setuptools.packages.find]
 where = ["src"]
