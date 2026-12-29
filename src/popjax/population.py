@@ -5,7 +5,7 @@ One isochrone on popjax EEPs becomes a fixed-size set of points:
 1. **Sub-sampling.**  Each EEP stands for the initial-mass interval
    [Mini - dMini/2, Mini + dMini/2].  It is split into ``nsub`` equal
    sub-intervals, with the stellar parameters linearly interpolated in EEP
-   between neighbouring EEPs.  This spreads the weight along the isochrone so
+   between neighboring EEPs.  This spreads the weight along the isochrone so
    that the deposited model is a smooth band rather than a string of dots
    where the EEPs are far apart in the CMD (upper RGB).
 2. **Weights.**  Stars per Msun formed = the IMF integrated over each
@@ -78,7 +78,7 @@ class SSPPoints:
       m_lo, dm : (..., P)        primary initial-mass sub-intervals
       M0, k    : (..., P, nb)    primary absolute mags at A_V=0 and extinction coefficients
       M0b, kb  : (..., P, nq, nb) secondary absolute mags / coefficients (99 = dark)
-      q        : (nq,), dq (nq,) q-bin centres and widths
+      q        : (nq,), dq (nq,) q-bin centers and widths
     """
     m_lo: jnp.ndarray
     dm: jnp.ndarray

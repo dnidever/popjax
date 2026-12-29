@@ -1,6 +1,6 @@
 # How the model works
 
-This page summarises the model. The technical notes
+This page summarizes the model. The technical notes
 ([](isochrone_representation.md), [](deposition_engine.md), [](fitting.md))
 give the details and validation.
 
@@ -25,7 +25,7 @@ five steps:
    Hermite polynomials.
 2. **Points and IMF weights.** Each EEP stands for an interval of initial
    mass. It is split into `nsub` sub-intervals; each sub-interval's weight is
-   the IMF integrated over it ({class}`~popjax.imf.PowerLawIMF`, normalised
+   the IMF integrated over it ({class}`~popjax.imf.PowerLawIMF`, normalized
    to unit mass formed), so the weights are analytic and differentiable in
    the IMF slopes.
 3. **Binaries.** A fraction $f_b$ of systems are unresolved binaries with a
@@ -61,9 +61,9 @@ smoothness prior on the SFH are described in [](fitting_guide.md).
 ## Units and conventions
 
 - Component amplitudes `mass` are the stellar mass formed, in M☉, for the
-  IMF normalised over `imf_mnorm` (default 0.08–100 M☉).
+  IMF normalized over `imf_mnorm` (default 0.08–100 M☉).
 - `dmod` is the distance modulus; `av` the V-band extinction ($R_V = 3.1$).
 - `alpha` holds the IMF slopes between `imf_breaks` (default Kroupa,
   1.3 and 2.3 with a break at 0.5 M☉).
-- Colour is `blue − red`, and the Hess magnitude axis is the red band by
+- Color is `blue − red`, and the Hess magnitude axis is the red band by
   default (`HessGrid(mag_band="red")`).

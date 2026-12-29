@@ -3,7 +3,7 @@
 Pipeline (all linear in the point weights, differentiable in the positions):
 
 1. **Deposit** each point's weight on a fine grid in the two *true*
-   magnitudes (A, B) of the colour A - B, by cloud-in-cell (bilinear)
+   magnitudes (A, B) of the color A - B, by cloud-in-cell (bilinear)
    assignment.  Bilinear weights make the result a continuous, piecewise
    linear function of the point positions (distance, reddening), so their
    gradients exist.
@@ -15,11 +15,11 @@ Pipeline (all linear in the point weights, differentiable in the positions):
    optional bias) are built in; matrices from artificial-star tests can be
    used instead.
 4. **Re-bin** the observed (A', B') fine grid to the Hess diagram in
-   (colour = A' - B', mag = B' or A') by the exact area each fine cell has
+   (color = A' - B', mag = B' or A') by the exact area each fine cell has
    in each Hess bin (a fixed sparse matrix), so the model is integrated over
    the same hard bins as the data.
 
-Working in (A, B) avoids the colour-magnitude error correlation entirely.
+Working in (A, B) avoids the color-magnitude error correlation entirely.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from scipy.special import erf
 
 
 def _cic_1d(u, n):
-    """Lower index and upper weight for continuous cell coordinate u (cell centres at 0..n-1)."""
+    """Lower index and upper weight for continuous cell coordinate u (cell centers at 0..n-1)."""
     i0 = jnp.floor(u)
     t = u - i0
     return i0.astype(jnp.int32), t
@@ -42,7 +42,7 @@ def _cic_1d(u, n):
 def deposit_cic(a, b, w, a0, b0, step, na, nb):
     """Bilinear deposition of weights ``w`` at (a, b) on an (na, nb) grid.
 
-    Cell (i, j) has centre (a0 + (i + 0.5) step, b0 + (j + 0.5) step).
+    Cell (i, j) has center (a0 + (i + 0.5) step, b0 + (j + 0.5) step).
     Points outside the grid lose their weight (smoothly over the edge cell).
     """
     ua = (a - a0) / step - 0.5
@@ -64,7 +64,7 @@ def deposit_cic(a, b, w, a0, b0, step, na, nb):
 class HessGrid:
     """Observed Hess bins plus the fine (A, B) grid used internally.
 
-    colour = band ``blue`` - band ``red``; the magnitude axis is ``mag_band``
+    color = band ``blue`` - band ``red``; the magnitude axis is ``mag_band``
     (``"red"`` or ``"blue"``).  ``step`` is the fine-grid spacing in mag;
     ``pad`` extends the fine grid beyond the Hess limits so stars scattered in
     from outside are counted.
@@ -86,10 +86,10 @@ class HessGrid:
         self.mag_edges = np.arange(self.mag_range[0], self.mag_range[1] + 0.5 * self.dmag, self.dmag)
         c0, c1 = self.color_edges[0], self.color_edges[-1]
         m0, m1 = self.mag_edges[0], self.mag_edges[-1]
-        if self.mag_band == "red":      # B = mag, A = mag + colour
+        if self.mag_band == "red":      # B = mag, A = mag + color
             blo, bhi = m0 - self.pad, m1 + self.pad
             alo, ahi = m0 + c0 - self.pad, m1 + c1 + self.pad
-        else:                           # A = mag, B = mag - colour
+        else:                           # A = mag, B = mag - color
             alo, ahi = m0 - self.pad, m1 + self.pad
             blo, bhi = m0 - c1 - self.pad, m1 - c0 + self.pad
         self.a0, self.b0 = alo, blo
@@ -108,12 +108,33 @@ class HessGrid:
     def b_centers(self):
         return self.b0 + (np.arange(self.nb) + 0.5) * self.step
 
-    def colour_mag(self, A, B):
+    def color_mag(self, A, B):
+        """Convert magnitudes in the two bands to Hess-diagram coordinates.
+
+        Parameters
+        ----------
+        A : array_like
+            Magnitudes in the blue band (``self.blue``) [mag].
+        B : array_like
+            Magnitudes in the red band (``self.red``) [mag], broadcastable
+            against ``A``.
+
+        Returns
+        -------
+        color : array_like
+            ``A - B`` [mag].
+        mag : array_like
+            The Hess-diagram magnitude [mag]: ``B`` if ``mag_band`` is
+            ``"red"``, otherwise ``A``.
+        """
         return A - B, (B if self.mag_band == "red" else A)
+
+    # British-spelling alias, kept so that older scripts keep working
+    colour_mag = color_mag
 
     def bin_data(self, A, B):
         """Histogram observed stars (true observed mags A, B) on the Hess bins."""
-        c, m = self.colour_mag(np.asarray(A), np.asarray(B))
+        c, m = self.color_mag(np.asarray(A), np.asarray(B))
         h, _, _ = np.histogram2d(c, m, [self.color_edges, self.mag_edges])
         return h
 
@@ -172,7 +193,7 @@ class Response:
         """Exact-area assignment of fine (A', B') cells to Hess bins.
 
         Each fine cell is split into nsub x nsub sub-cells, each sub-cell goes
-        to the Hess bin containing its centre (hard bins, like the data), and
+        to the Hess bin containing its center (hard bins, like the data), and
         the fractions are merged into a sparse (cell, bin, weight) list.
         Sub-cells outside the Hess limits are dropped.
         """
@@ -182,7 +203,7 @@ class Response:
         A = grid.a_centers[:, None, None, None] + da[None, None]
         B = grid.b_centers[None, :, None, None] + db[None, None]
         A, B = np.broadcast_arrays(A, B)
-        c, m = grid.colour_mag(A, B)
+        c, m = grid.color_mag(A, B)
         ic = np.floor((c - grid.color_edges[0]) / grid.dcolor).astype(np.int64)
         im = np.floor((m - grid.mag_edges[0]) / grid.dmag).astype(np.int64)
         ok = (ic >= 0) & (ic < nc) & (im >= 0) & (im < nm)

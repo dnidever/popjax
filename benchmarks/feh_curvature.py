@@ -4,7 +4,7 @@
 Nothing can be held out at the native spacing, so the error is estimated from
 the grid itself:
 
-* **shift**: how far an isochrone moves between neighbouring [Fe/H] nodes
+* **shift**: how far an isochrone moves between neighboring [Fe/H] nodes
   (perpendicular CMD distance, per EEP). Large shifts are fine if they are
   linear in [Fe/H].
 * **curvature estimate**: at the midpoint of each [Fe/H] interval, the
@@ -93,7 +93,7 @@ def main():
     res = dict(grid=a.grid, logage=[float(x) for x in la], fehs=[float(x) for x in mh],
                age_bins=list(AGE_BINS), phases=list(groups), intervals={})
 
-    # 1) native spacing: shift between neighbours and the curvature estimate at midpoints
+    # 1) native spacing: shift between neighbors and the curvature estimate at midpoints
     for j in range(len(mh) - 1):
         f0, f1 = mh[j], mh[j + 1]
         xm = 0.5 * (f0 + f1)

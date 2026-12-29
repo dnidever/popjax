@@ -2,7 +2,7 @@
 """Fit the SMASH Field 55 (LMC periphery) CMD with popjax and compare with thestorm.
 
 Inputs (copies of thestorm's data files):
-  SMASH_Field55_stars.fits.gz   observed catalogue (apparent G, I and errors)
+  SMASH_Field55_stars.fits.gz   observed catalog (apparent G, I and errors)
   CMD_field55.fits.gz           Milky Way foreground model (thestorm's field
                                 CMD; magnitudes are apparent - 18.5)
 
@@ -14,10 +14,10 @@ Model, chosen to match thestorm's Field 55 run (data/default.in) where it can:
   mother file: DECam_q01_b05_..._kroupa), or free with --free-imf;
 * distance modulus and A_V free (thestorm fixed mu = 18.5 and applied no
   reddening);
-* photometric errors from the catalogue (log10 sigma vs magnitude, cubic,
+* photometric errors from the catalog (log10 sigma vs magnitude, cubic,
   like thestorm's errorcoefs) plus a 0.01 mag floor in quadrature;
 * logistic completeness (thestorm's form, alpha = 2.63) with its 50% point
-  where the catalogue error reaches 0.2 mag.  thestorm's own estimate (LF
+  where the catalog error reaches 0.2 mag.  thestorm's own estimate (LF
   peak = 70% completeness, ``--comp-method lf``) gives g50 = 25.13, which
   agrees, but i50 = 23.05, 1.2 mag brighter than the error-based 24.27:
   in i the LF peak is the stellar luminosity function itself, not
@@ -95,7 +95,7 @@ def setup(a, edges_gyr=None):
 
     if a.comp_method == "lf":       # thestorm's getcompleteness (LF peak = 70%)
         g50, i50 = mag50_from_lf(obs["g"]), mag50_from_lf(obs["i"])
-    else:                           # magnitude where the catalogue error reaches comp_err (default 0.2 mag, ~5 sigma)
+    else:                           # magnitude where the catalog error reaches comp_err (default 0.2 mag, ~5 sigma)
         mm = np.arange(18, 28, 0.001)
         g50 = float(mm[np.argmin(np.abs(10 ** np.polyval(cg, mm) - a.comp_err))])
         i50 = float(mm[np.argmin(np.abs(10 ** np.polyval(ci, mm) - a.comp_err))])
@@ -199,7 +199,7 @@ def cmd_mock(a):
     and a Poisson mock of it to fit with popjax (``fit --mock-hess``).
 
     Each thestorm age bin's mass (SFR x width) is spread over the --fehs
-    components with a Gaussian in [Fe/H] centred on log(Z/0.0152) with width
+    components with a Gaussian in [Fe/H] centered on log(Z/0.0152) with width
     sigma_Z / (Z ln 10) (at least --mock-min-sig), using thestorm's own age
     bins.  dmod/av/fb/qmin are the given values (thestorm: 18.5, 0, 0.5,
     0.1).  The field template amplitudes come from --field-amps (a fit.json)
@@ -281,7 +281,7 @@ def cmd_compare(a):
     q = lambda x: np.nanquantile(x, [0.16, 0.5, 0.84], axis=0)
     ts = read_thestorm(a.thestorm)
     area = a.area_pc2
-    # thestorm SFR is per unit area (its intmother / areareg normalisation); put both on Msun/yr/kpc^2
+    # thestorm SFR is per unit area (its intmother / areareg normalization); put both on Msun/yr/kpc^2
     pj_sfr = q(sfr) / (area / 1e6)
     # thestorm sol_vs_time uses finer (shifted) bins: rebin to ours by mass in each of our bins
     ts_edges = np.concatenate([ts["age_lo"], ts["age_hi"][-1:]])
@@ -390,7 +390,7 @@ def main():
     ap.add_argument("--nchains", type=int, default=4); ap.add_argument("--nwarmup", type=int, default=300)
     ap.add_argument("--ndraws", type=int, default=500); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--mock-hess", default=None, help="fit: use this npz's 'data' Hess diagram instead of the catalogue")
+    ap.add_argument("--mock-hess", default=None, help="fit: use this npz's 'data' Hess diagram instead of the catalog")
     ap.add_argument("--field-amps", default=None, help="mock: fit.json whose field-template amplitudes to use")
     ap.add_argument("--mock-min-sig", type=float, default=0.05, help="mock: minimum [Fe/H] width per age bin")
     ap.add_argument("--label", default="MIST", help="isochrone set name for the SFH plot legend")

@@ -299,7 +299,7 @@ def cmd_evaluate(a):
                 emu = MLPEmulator.load(fn)
                 X, _ = node_xy(d, test)
                 preds[f"mlp_{c}"] = np.asarray(jax.jit(lambda x, emu=emu: emu(x))(jnp.asarray(X, jnp.float32))).reshape(len(test), ne, nq)
-                # training-node fit error (capacity vs generalisation)
+                # training-node fit error (capacity vs generalization)
                 Xt, Yt = node_xy(d, [(i, j) for i in tra for j in trm])
                 rt = np.asarray(jax.jit(lambda x, emu=emu: emu(x))(jnp.asarray(Xt, jnp.float32))) - Yt
                 results.setdefault("mlp_trainfit", {}).setdefault(split, {})[c] = dict(
@@ -322,7 +322,7 @@ def cmd_evaluate(a):
                 logTe=summarize(p[..., 0] - truth[..., 0], groups), logL=summarize(p[..., 1] - truth[..., 1], groups),
                 dmini_rel=summarize(10 ** (p[..., 5] - truth[..., 5]) - 1, groups),
                 mini_rel=summarize(10 ** (p[..., 4] - truth[..., 4]) - 1, groups))
-            # worst node for colour on upper RGB / TO
+            # worst node for color on upper RGB / TO
             for g in ["TO", "upRGB", "tip"]:
                 e = np.abs(pgi - tgi)[:, groups[g]].max(1)
                 k = int(np.argmax(e))
@@ -333,7 +333,7 @@ def cmd_evaluate(a):
                                         mag=summarize(pm[..., 2] - tmags[..., 2], groups))
             sres["methods"][name] = r
             for bname, bv in r["bynode"]["color"].items():
-                print(split, name, bname, "colour: median-over-isochrones of worst |d(g-i)| by phase:",
+                print(split, name, bname, "color: median-over-isochrones of worst |d(g-i)| by phase:",
                       {g: round(v["median"], 4) for g, v in bv.items()}, flush=True)
         if split == "A":
             # BC network accuracy vs PARSEC magnitudes at held-out nodes
@@ -400,7 +400,7 @@ def speed_bench(full, d, workdir):
 
 
 def smooth_bench(full, d, workdir, bc):
-    """Sweep log age at fixed [M/H]; colour and d colour / d log age at fixed EEPs."""
+    """Sweep log age at fixed [M/H]; color and d color / d log age at fixed EEPs."""
     import jax
     import jax.numpy as jnp
     from popjax.emulator import MLPEmulator
@@ -482,7 +482,7 @@ def cmd_figures(a):
     meths = [k for k in p.files if k.startswith(("grid", "mlp"))]
     nodes = p["nodes"]
     fig, ax = plt.subplots(1, 3, figsize=(14, 6))
-    # choose nodes: worst upRGB colour for best MLP, an old one, a young one
+    # choose nodes: worst upRGB color for best MLP, an old one, a young one
     mlps = [m for m in meths if m.startswith("mlp")]
     best = sorted(mlps)[-1] if mlps else "grid_cubic"
     w = res["splits"]["A"]["methods"][best]["worst_color_node"]["upRGB"]

@@ -16,7 +16,7 @@ data = hg.bin_data(g, i)          # observed counts, shape hg.shape = (ncolour, 
 Internally the model works on a fine grid (spacing `step`) in the two true
 magnitudes (A, B) = (blue, red), padded by `pad` mag beyond the Hess limits
 so that stars scattered in from outside are counted. Working in (A, B)
-rather than (colour, magnitude) makes the errors in the two axes
+rather than (color, magnitude) makes the errors in the two axes
 independent.
 
 ## Photometric errors
@@ -33,7 +33,7 @@ R = Response.gaussian(hg, sigma_g, sigma_i,             # sigma(m) per band
 ```
 
 - `sigma_band(m)`: the Gaussian width as a function of true magnitude, for
-  example a polynomial fit of the catalogue errors plus a floor.
+  example a polynomial fit of the catalog errors plus a floor.
 - `bias_band(m)`: an optional systematic offset of the observed magnitude,
   for instance the brightening of faint stars by blends and noise.
 - `wing_frac`, `wing_scale`: a fraction of stars has errors `wing_scale`
@@ -55,7 +55,7 @@ one band depends on the other. A logistic in each band,
 comp_g = lambda m: 1.0 / (1.0 + np.exp(2.63 * (np.asarray(m) - g50)))
 ```
 
-with the 50% point where the catalogue error reaches ~0.2 mag, works well
+with the 50% point where the catalog error reaches ~0.2 mag, works well
 for uncrowded fields.
 
 ## Artificial-star tests
@@ -78,5 +78,5 @@ model = CMDModel(grid, bct, R, comps, templates=[T])
 ```
 
 The template amplitudes are appended to `mass`. Splitting a foreground into
-pieces in magnitude and colour, each with its own amplitude, absorbs errors
+pieces in magnitude and color, each with its own amplitude, absorbs errors
 in its shape.

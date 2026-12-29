@@ -50,7 +50,7 @@ def test_response_counts_and_shift_gradient():
     w = jnp.array([10.0, 5.0])
     h = R.hess(A, B, w)
     np.testing.assert_allclose(float(h.sum()), 15.0, rtol=2e-3)
-    # the first star (colour 0.6, mag 20.0) lands at the right bin
+    # the first star (color 0.6, mag 20.0) lands at the right bin
     ic, im = np.unravel_index(int(jnp.argmax(h)), h.shape)
     assert abs(g.color_edges[ic] + 0.05 - 0.6) <= 0.1 and abs(g.mag_edges[im] + 0.1 - 20.0) <= 0.2
     # d(model)/d(distance) is finite and matches finite differences

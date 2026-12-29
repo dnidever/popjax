@@ -56,7 +56,7 @@ TIP_LABEL = 40
 PARSEC_HB_SEGMENTS = PARSEC_SEGMENTS + (((TIP_LABEL,), 20), ((4, 5, 6), 150), ((7,), 80))
 QUANTITIES = ("logTe", "logL", "logg", "logMcur", "logMini", "logdMini")
 # path-length weights for (logTe, logL, logMini): roughly mag per dex, so the
-# EEPs are spread evenly along the isochrone in a (colour, magnitude) sense.
+# EEPs are spread evenly along the isochrone in a (color, magnitude) sense.
 DEFAULT_WEIGHTS = (8.0, 2.5, 1.0)
 
 

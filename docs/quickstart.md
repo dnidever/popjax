@@ -71,7 +71,7 @@ well; the others stay at their `start` values. For posteriors, use
 ## A real field
 
 `benchmarks/smash_field55.py` is a complete real-data example: it reads a
-SMASH catalogue, fits the photometric errors, sets up a logistic
+SMASH catalog, fits the photometric errors, sets up a logistic
 completeness, splits a foreground model into templates, builds the model with
 208 components and runs `fast_fit`. The results are described in
 [](smash_field55.md).

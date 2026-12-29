@@ -33,7 +33,7 @@ def mlp_apply(params, x, act=jax.nn.silu):
 
 @dataclass
 class MLPEmulator:
-    """y = MLP(features(x)) with input/output standardisation.
+    """y = MLP(features(x)) with input/output standardization.
 
     ``nfourier`` > 0 adds sin/cos(pi k u0) features of the first input (EEP),
     which helps the network resolve sharp features along the isochrone.

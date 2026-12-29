@@ -1,7 +1,7 @@
 """Piecewise power-law initial mass functions, integrated analytically in JAX.
 
 dN/dm = c_k m^(-alpha_k) on [m_k, m_{k+1}], continuous at the breaks, and
-normalised to unit *mass* formed between ``mnorm = (mlo, mhi)``.  So the
+normalized to unit *mass* formed between ``mnorm = (mlo, mhi)``.  So the
 weight of an EEP (number of stars per Msun formed) is the integral of dN/dm
 over that EEP's initial-mass interval.
 

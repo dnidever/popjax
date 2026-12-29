@@ -21,7 +21,7 @@ a neural emulator for the isochrones.**
   everywhere. The best MLP has 1.07 M parameters and trained for 77 minutes on
   16 cores.
 * **The grid has the better gradients.** Cubic interpolation is C¹ and follows
-  the true age dependence. The MLP's d(colour)/d(log age) oscillates and spikes
+  the true age dependence. The MLP's d(color)/d(log age) oscillates and spikes
   to 2–3× the true value near the RGB phase transition.
 * **The grid is faster:** 0.2 ms vs 4 ms for one isochrone, and 8 ms vs 250 ms
   for 100 isochrones (CPU).
@@ -36,7 +36,7 @@ ages to ≤ 2 mmag median (p90 ≤ 13 mmag) in every phase, including the RGB
 transition. Photometry uses MIST's own BC tables.
 
 The empirical-correction argument for an emulator does not hold (see
-[below](#does-the-planned-empirical-correction-favour-an-emulator)): a residual
+[below](#does-the-planned-empirical-correction-favor-an-emulator)): a residual
 δ(EEP, [M/H]; φ) is a separate small function and can be added on top of
 either representation in exactly the same way.
 
@@ -96,7 +96,7 @@ would still be ~45 MB.
 ### Emulator (`popjax.emulator`)
 
 * Pure-JAX MLP with SiLU activations (smooth). It maps (EEP, log age, [M/H]) to
-  the same 6 quantities, with inputs scaled to [−1, 1] and outputs standardised.
+  the same 6 quantities, with inputs scaled to [−1, 1] and outputs standardized.
   The c1 and c2 configurations add Fourier features of the EEP.
 * Configs: c0 4×128 (51 k parameters), c1 4×256 + 8 Fourier (204 k), c2 5×512 +
   16 Fourier (1.07 M).
@@ -107,7 +107,7 @@ would still be ~45 MB.
 
 Magnitudes are computed as M_bol(logL) − BC(logTe, logg, [M/H]). The BC comes
 from a small network trained on the grid's own DECam magnitudes. On held-out
-isochrones its p95 error is 0.004–0.013 mag in colour and ≤0.011 mag in
+isochrones its p95 error is 0.004–0.013 mag in color and ≤0.011 mag in
 magnitude (MIST; PARSEC ≤0.015). Each representation's error is measured by passing both
 truth and prediction through the **same** BC function, so BC errors cancel. In
 production the BC step should use real BC tables (MIST provides them; they are
@@ -127,7 +127,7 @@ are scored on held-out nodes inside the training range.
 
 **Metrics.** For each held-out isochrone I take the worst error within each
 phase. The tables report the **median / 90th percentile of that worst-case
-error across isochrones**, in mmag, by phase and log-age range. "Colour" is
+error across isochrones**, in mmag, by phase and log-age range. "Color" is
 Δ(g−i) at fixed EEP. "Perp" is the distance from each predicted point to the
 true isochrone curve in (g−i, M_i), i.e. the shape error that matters for a Hess
 diagram. Phases: lowMS = first 60% of the MS segment, upMS, TO = ±20 EEPs around
@@ -164,7 +164,7 @@ Perpendicular (shape) error in the CMD (mmag):
 
 * **The grid meets the 5–10 mmag target for old populations (log age > 9.35) in
   every phase, the upper RGB and tip included:** typical worst-case errors
-  0–6 mmag in colour and 0–2 mmag in shape, with 90th percentiles of
+  0–6 mmag in color and 0–2 mmag in shape, with 90th percentiles of
   2–16 mmag. This is at 2× the native MIST spacing. Native spacing should be
   ~4× better, since cubic error scales as h²–h³ (see A3 below).
 * **Intermediate ages (8–8.9):** the MS, TO and SGB are fine. The upper RGB at
@@ -189,7 +189,7 @@ Perpendicular (shape) error in the CMD (mmag):
 
 ### MIST, split B ([Fe/H] training spacing 0.5 dex at [Fe/H] ≥ −2, 1.0 dex below)
 
-Both methods fail here. For the grid, the median worst colour error is
+Both methods fail here. For the grid, the median worst color error is
 5–30 mmag (up to 80 on the lower RGB at the transition) and the 90th
 percentile 0.03–0.6 mag; the MLP is similar or worse.
 **[M/H] needs sampling of 0.25 dex or finer.** MIST v1.2 has 0.25 dex only above
@@ -208,7 +208,7 @@ coarse for 0.01 mag interpolation with either method. It also starts at log age
 ### A3 (every third age; grid only), MIST
 
 With training spacing 0.15 dex instead of 0.10, old populations get only
-slightly worse: colour medians 2–7 mmag. Young and intermediate ages degrade
+slightly worse: color medians 2–7 mmag. Young and intermediate ages degrade
 more. Halving the spacing therefore helps most where the isochrones change fast.
 
 ### Speed (Tempest CPU, jitted, float32)
@@ -229,7 +229,7 @@ matters for cluster fits, where age and [M/H] are free parameters.
 
 ![age sweep](figures/mist/smoothness_age_sweep.png)
 
-The figure sweeps log age at [Fe/H] = −0.75 and plots colour and d(colour)/d(log
+The figure sweeps log age at [Fe/H] = −0.75 and plots color and d(color)/d(log
 age) at fixed EEPs (TO, lower RGB, upper RGB):
 
 * **Linear grid:** the derivative is piecewise constant and jumps at every node
@@ -259,7 +259,7 @@ young populations are fit.
 ### Source-model glitches
 
 One MIST isochrone, log age 9.75 at [Fe/H] = −3.5, is inconsistent with its
-neighbours: the tip luminosity is off by 1.26 dex, and it also has an
+neighbors: the tip luminosity is off by 1.26 dex, and it also has an
 anomalous lower-MS ΔMini. It produces the 1–3 mag maxima in `results.json`. A
 grid makes such points visible and easy to fix (flag the node and interpolate
 over it); an emulator silently absorbs them into its weights. A QA pass over the
@@ -427,7 +427,7 @@ than interpolating finished isochrones at fixed popjax EEP
   `TrackSet.bad_tracks` flags tracks out of age order by > 0.1 dex on the MS.
   Physical near-ties are < 0.05 dex, and this is the only one in the 15 v1.2
   sets. `TrackSet.repaired` replaces it by interpolating between its mass
-  neighbours, and grid builds do this by default. The production grid was
+  neighbors, and grid builds do this by default. The production grid was
   rebuilt with the repair.
 * **Result: neither method wins overall.** Per-isochrone worst perpendicular
   error, median over ages (mmag):
@@ -473,7 +473,7 @@ Results: `docs/results/mist_feh_curvature.json`.
 * **Predicted cubic error at native spacing** (worst point per phase, median
   over ages):
   * **Old (log age ≥ 9.35):** TO 0–3, SGB 1–5, RGB 1–3 mmag at all [Fe/H].
-    For comparison, neighbouring nodes differ by 50–900 mmag.
+    For comparison, neighboring nodes differ by 50–900 mmag.
   * **Faint lower MS (0.1–0.15 M☉, M_i ≳ 11):** 2–30 mmag, worst at
     [Fe/H] ≥ 0. This is mostly a shift along the sequence at its faint end.
   * **Log age 8–9.35, [Fe/H] −2 to −1.25:** SGB/lower RGB 20–190 mmag, and
@@ -491,15 +491,15 @@ Results: `docs/results/mist_feh_curvature.json`.
 ### Compute
 
 About 22 core-hours on `unsafe`: five 16-core jobs (one crashed in 4 min, one
-cancelled at 49 min, three of ~10 min), plus a few minutes of diagnostics on
+canceled at 49 min, three of ~10 min), plus a few minutes of diagnostics on
 the login node.
 
-## Does the planned empirical correction favour an emulator?
+## Does the planned empirical correction favor an emulator?
 
 The planned corrections are δcolour and δmag as smooth functions of
 (EEP, [M/H]; φ), calibrated jointly on clusters. In popjax they enter as
 
-    colour(EEP, age, [M/H]) = colour_model(EEP, age, [M/H]) + δ_colour(EEP, [M/H]; φ)
+    color(EEP, age, [M/H]) = colour_model(EEP, age, [M/H]) + δ_colour(EEP, [M/H]; φ)
 
 and the same for magnitude. δ is a separate small function: a tensor-product
 spline or a small residual MLP over (EEP, [M/H]), possibly with an age term.

@@ -28,7 +28,7 @@ Validation: `benchmarks/deposit_validate.py`, run on Tempest by
      band rather than a string of dots.
    * **IMF weights.** Each sub-interval's weight is the IMF integrated over
      it (`imf.PowerLawIMF`: a continuous broken power law, Kroupa by default,
-     normalised to 1 M☉ formed over 0.08–100 M☉). The integrals are exact and
+     normalized to 1 M☉ formed over 0.08–100 M☉). The integrals are exact and
      differentiable in the slopes. They stay accurate for the tiny RGB
      intervals (dM/M ~ 1e-5) in float32.
    * **Binaries.** A fraction fb of systems are unresolved binaries with a
@@ -40,11 +40,11 @@ Validation: `benchmarks/deposit_validate.py`, run on Tempest by
      weight uses the IMF's −1 moment over the dead primaries. Weights are per
      M☉ formed, counting the secondaries' mass.
    * **Photometry.** Magnitudes come from the MIST BC tables (`popjax.bc`).
-     Extinction is linearised per point and band: M = M0 + k·A_V + μ, with k
+     Extinction is linearized per point and band: M = M0 + k·A_V + μ, with k
      measured from the BC tables at A_V = 0.5. So distance and A_V cost
      nothing at fit time.
 3. **Points → Hess diagram** (`hess.Response`). This step works in the two
-   magnitudes of the colour, (g, i) here, not in (colour, mag):
+   magnitudes of the color, (g, i) here, not in (color, mag):
    * **Deposit.** Each point's weight goes onto a fine (g, i) grid by
      bilinear (cloud-in-cell) assignment. That keeps the model continuous in
      distance and A_V.
@@ -54,7 +54,7 @@ Validation: `benchmarks/deposit_validate.py`, run on Tempest by
      blur is two small 1-D matrix products, R_g · H · R_iᵀ. This is exact for
      magnitude-dependent Gaussian errors, with optional bias. Kernels from
      artificial-star tests can be dropped in as the same matrices. Working in
-     (g, i) avoids the colour–magnitude error correlation altogether.
+     (g, i) avoids the color–magnitude error correlation altogether.
    * **Re-bin.** The fine grid goes into the observed (g−i, i) Hess bins by
      exact area overlap, so the model is integrated over the same hard bins
      as the data.
@@ -75,7 +75,7 @@ the engine:
 * ages drawn continuously across the box;
 * isochrones built straight from the MIST tracks at 400 ages, not
   interpolated from the EEP grid;
-* exact BC(A_V) extinction instead of the linearised form;
+* exact BC(A_V) extinction instead of the linearized form;
 * random binaries, random Gaussian errors and random completeness.
 
 Common setup: ~300,000 systems (2×10⁵ M☉ formed), Kroupa IMF, fb = 0.3,
@@ -110,7 +110,7 @@ itself: ratio = 1 means the differences are pure noise.
   noise.
 * **What remains.** About 0.2 excess PLR per occupied bin (~3σ with ~40,000
   stars). Likely sources: the EEP-grid interpolation (≤ 2 mmag, see the
-  isochrone doc), the residual bilinear smoothing, and the linearised
+  isochrone doc), the residual bilinear smoothing, and the linearized
   extinction. Setting A_V = 0 lowers the PLR by 4–12%.
 * **Default choices.** Old populations are already at 1.13 with the defaults.
   Bright, young, or very precise photometry needs the finer settings, at
@@ -260,7 +260,7 @@ amplitudes as extra linear parameters.
     track mass spacing (see the isochrone doc). Weights from track lifetimes
     would fix that.
 * **Photometric model.**
-  * Extinction is a single A_V, linearised. Differential reddening would be
+  * Extinction is a single A_V, linearized. Differential reddening would be
     a convolution in the A_V direction.
   * Completeness and errors are analytic per band. Artificial-star-test
     kernels plug in as the R matrices.

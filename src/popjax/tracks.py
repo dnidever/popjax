@@ -3,7 +3,7 @@
 MIST publishes its isochrones at a fixed set of ages (log age 5.0-10.3 in
 0.05 dex steps).  That spacing is too coarse around the RGB phase
 transition (log age ~8.9-9.35), where the isochrone changes character
-between neighbouring ages.  The EEP tracks the isochrones were made from
+between neighboring ages.  The EEP tracks the isochrones were made from
 are public, so here we make isochrones at any age, the same way MIST's own
 ``iso`` code does it (Dotter 2016, ApJS 222, 8):
 
@@ -111,8 +111,8 @@ class TrackSet:
         """Tracks out of age order on the MS by more than ``tol`` dex.
 
         At fixed EEP a lighter star must be older.  A track is bad if it is
-        out of order with a neighbour by more than ``tol`` (median over the MS
-        rows both have) while its two neighbours are in order with each other.
+        out of order with a neighbor by more than ``tol`` (median over the MS
+        rows both have) while its two neighbors are in order with each other.
         Physical near-ties (convective-core onset, massive stars) are < 0.05 dex.
         """
         la = np.log10(self.data["star_age"])
@@ -129,7 +129,7 @@ class TrackSet:
         return bad
 
     def repaired(self, tol=0.1, rows=(201, 453)):
-        """Copy with bad tracks replaced by interpolation (linear in log mass) between their neighbours."""
+        """Copy with bad tracks replaced by interpolation (linear in log mass) between their neighbors."""
         bad = self.bad_tracks(tol, rows)
         if not bad:
             return self

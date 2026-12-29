@@ -128,7 +128,7 @@ def test_hb_spread_conserves_numbers_and_smears():
     assert abs(h1.sum() / h0.sum() - 1) < 0.02
     assert np.abs(h1 - h0).max() > 0
     assert np.all(np.abs(m1.hb_dlogage) > 0)
-    # the HB occupies more colour bins with the spread
+    # the HB occupies more color bins with the spread
     assert (h1 > 1e-3 * h1.max()).sum() > (h0 > 1e-3 * h0.max()).sum()
     gr = jax.grad(lambda d: m1.hess(dict(p, dmod=d)).sum())(18.5)
     assert np.isfinite(float(gr))

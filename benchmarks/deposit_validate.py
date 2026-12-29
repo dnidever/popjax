@@ -7,7 +7,7 @@ Subcommands:
           population drawn independently.  The Monte Carlo differs from the
           engine on purpose: continuous ages, isochrones built straight from
           the MIST tracks (not the interpolated EEP grid), exact BC(A_V)
-          extinction (not linearised), random binaries, random errors and
+          extinction (not linearized), random binaries, random errors and
           completeness.  Also checks gradients against finite differences.
   timing  speed of hess() and value_and_grad for a realistic SFH basis.
 

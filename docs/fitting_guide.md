@@ -18,7 +18,7 @@ post = Posterior(model, data, start,
 ```
 
 - The component masses are always free, sampled in a log-like
-  parametrisation with a weak prior on each component's fraction of the
+  parametrization with a weak prior on each component's fraction of the
   total mass.
 - `fit` chooses the free non-linear parameters among `dmod`, `av`,
   `alpha`, `fb` and `zp`; the rest stay at their `start` values.

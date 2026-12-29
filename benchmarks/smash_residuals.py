@@ -1,5 +1,5 @@
 """Where a Field 55 fit misses: PLR by CMD region, and the MS luminosity
-function and colour width (data vs MAP model) in i bins.
+function and color width (data vs MAP model) in i bins.
 
 python benchmarks/smash_residuals.py work_smash/base [work_smash/other ...] [--json out.json]
 """

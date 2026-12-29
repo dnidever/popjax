@@ -10,11 +10,11 @@ model evaluation only applies the fit parameters:
 
 * ``mass``  (ncomp,)  stellar mass formed per component [Msun]
 * ``dmod``  distance modulus
-* ``av``    V-band extinction (linearised per point, see popjax.population)
+* ``av``    V-band extinction (linearized per point, see popjax.population)
 * ``alpha`` IMF slopes (len = number of IMF segments)
 * ``fb``    binary fraction
 * ``zp``    optional (nbands,) photometric zero-point offsets added to every
-  model magnitude (absorbs colour systematics of the isochrones/BCs; an
+  model magnitude (absorbs color systematics of the isochrones/BCs; an
   additive shift is exact for binaries too); absent = 0
 
 ``hess(params)`` is jit/grad-able; ``basis(params)`` returns one Hess
@@ -83,7 +83,7 @@ class CMDModel:
             sel = la[(la >= lo - 1e-6) & (la < hi - 1e-6)]
             if len(sel) == 0:
                 sel = np.array([0.5 * (lo + hi)])
-            # each sub-age represents the time between the midpoints to its neighbours
+            # each sub-age represents the time between the midpoints to its neighbors
             e = np.concatenate([[lo], 0.5 * (sel[1:] + sel[:-1]), [hi]])
             dt = np.diff(10 ** e)
             subs.append(sel)

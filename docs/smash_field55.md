@@ -9,9 +9,9 @@ reference solution (`thestorm_sol_vs_time.out`, BaSTI-IAC mother file) are in
 
 * 690,669 stars (g, i). 503,730 of them fall in the Hess diagram: g−i
   −0.6 to 2.6 in 0.05 steps, i 15.5 to 23.5 in 0.1 steps.
-* **Errors:** a cubic in log σ against magnitude fitted to the catalogue
+* **Errors:** a cubic in log σ against magnitude fitted to the catalog
   errors, plus a 0.01 mag floor.
-* **Completeness:** a logistic in each band, 50% where the catalogue error
+* **Completeness:** a logistic in each band, 50% where the catalog error
   is 0.2 mag (g50 = 25.17, i50 = 24.27).
   * thestorm's own LF-peak method gives a similar g50 (25.13) but puts i50
     1.2 mag too bright (23.05), because the i LF peak is intrinsic.
@@ -46,7 +46,7 @@ reference solution (`thestorm_sol_vs_time.out`, BaSTI-IAC mother file) are in
     BaSTI-IAC set (P00O1D1E1Y247), where [Fe/H] = 0 is Z ≈ 0.0150, so its
     log(Z/0.0152) is BaSTI's [Fe/H] to ~0.01 dex. (An earlier version of
     this note blamed an α-enhanced mixture; the mother file is solar-scaled.)
-  * Most of it is the colour offset described below (MIST RGB colour).
+  * Most of it is the color offset described below (MIST RGB color).
 
 ![SFH vs thestorm](figures/smash/sfh_vs_thestorm_base.png)
 
@@ -61,16 +61,16 @@ PLR/bin ≈ 17 (the mocks give ~1). The residuals have three clear structures:
    (crowding? the error-based i50?). Cutting the fit at i < 22.5
    (`work_smash/bright225`) halves the misfit (PLR/bin 16.7 → 9.1 over 3,671
    bins) but leaves the lobes at the new faint edge. So it is not only the
-   completeness level; the MS width/colour at the faint end is also off
+   completeness level; the MS width/color at the faint end is also off
    (error scale too small, or unmodelled crowding scatter). With the cut
    the old turnoffs are less well constrained and the SFH moves older
    (t50 7.9 Gyr), so the cut is a diagnostic, not a fix. dmod 18.31,
    A_V 0.31.
-2. **The RGB and red clump colour.** The data RGB is bluer than the model
+2. **The RGB and red clump color.** The data RGB is bluer than the model
    RGB (a red/blue dipole along the RGB). The fit offsets it with low [Fe/H]
    and a short distance (18.28 instead of ~18.5 for the LMC). This is the
-   familiar MIST RGB colour / DECam bolometric correction systematic. It
-   probably needs a colour shift (a free zero point in g−i), or tests
+   familiar MIST RGB color / DECam bolometric correction systematic. It
+   probably needs a color shift (a free zero point in g−i), or tests
    against a cluster with a known metallicity.
 3. **The HB is too sharp.** The model has a thin blue-HB line at i ≈ 19,
    g−i 0–0.6, and horizontal wings beside the red clump that the data don't
@@ -125,9 +125,9 @@ Outputs: `work_smash/hb0.02`, `work_smash/hb0.04`.
 
 `benchmarks/smash_residuals.py` splits the misfit by region and, on the
 main sequence (g−i −0.3..1.3), compares the luminosity function and the
-16–84% colour width of data and model in 0.5-mag bins of i.
+16–84% color width of data and model in 0.5-mag bins of i.
 
-**The photometric errors are right.** The MS colour width ratio
+**The photometric errors are right.** The MS color width ratio
 (data/model) is 0.96–1.05 at every magnitude in the base fit (1.1 only in
 the last bin, i 23–23.5). So the Gaussian error model is not what is wrong;
 the misfit is in the *numbers* of stars.
@@ -172,14 +172,14 @@ turnoff gets more weight), which takes it further from thestorm.
 | −0.04 | 73,302 | 42,862 | 5,574 | 4,165 | 3,603 | 18.19 | 0.35 | 8.0 |
 | −0.08 | 74,801 | 44,027 | 5,318 | 5,181 | 3,655 | 18.17 | 0.42 | 7.6 |
 
-A bluer model g makes things worse. The fit puts the colour shift back
+A bluer model g makes things worse. The fit puts the color shift back
 into A_V (0.28 → 0.42) and pulls the distance in; the hump does not change.
-So the RGB colour offset is not a plain zero-point error, which matches the
+So the RGB color offset is not a plain zero-point error, which matches the
 NUTS session's finding that a free zp is degenerate with dmod/A_V.
 
 **What is left.** The hump just below the old MSTO, together with a
 distance (18.26–18.28) shorter than the usual 18.5 for this part of the
-LMC (the field is 5.6° east of the LMC centre), points to the model's turnoff/subgiant region and the RGB/RC not
+LMC (the field is 5.6° east of the LMC center), points to the model's turnoff/subgiant region and the RGB/RC not
 agreeing on one distance and age. Candidates: the isochrone set (MIST vs
 PARSEC turnoff shapes, the [Fe/H] offset of 0.3–0.5 dex against thestorm),
 the binary model (fb fixed), and crowding, which moves stars brighter by
@@ -230,7 +230,7 @@ MS luminosity function, data/model by i:
 * **The evolved stars are where PARSEC wins.** The red clump misfit drops
   from 5,448 to 2,302, the HB from 3,892 to 2,875 and the RGB from 3,996 to
   3,388. The distance moves from 18.26 to 18.37, toward the usual 18.5.
-  So the RGB-colour / distance problem was mostly MIST.
+  So the RGB-color / distance problem was mostly MIST.
 * **t50 now agrees with thestorm** (5.5 vs 5.6 Gyr), but PARSEC puts almost
   nothing older than 11 Gyr (t90 10.4 vs 12.9), and [Fe/H] stays 0.3–0.5 dex
   below thestorm.
@@ -283,7 +283,7 @@ many low-q companions. qmin 0.7 is used from here; fb ≈ 0.31 with wings.
 
 **Error wings (the biggest fix).** The residual image showed data excesses
 on both sides of the faint MS (i > 22) and a deficit on its ridge: the
-catalogue errors have non-Gaussian wings that the 16–84% width statistic
+catalog errors have non-Gaussian wings that the 16–84% width statistic
 did not see. `Response.gaussian(wing_frac, wing_scale)` now allows a
 two-Gaussian kernel (a fraction of stars at k × σ). Scan (fine PARSEC,
 q ≥ 0.7, fb free):
@@ -339,7 +339,7 @@ smash_field55.py fit --grid work_parsec/fine/parsec_hb.npz --comp-shift -0.4 --q
 * Error wings from the data (repeat measurements or artificial stars)
   instead of a 2-parameter fit; a magnitude-dependent wing fraction.
 * thestorm's Field 55 [Fe/H] is biased high by its zero reddening (below);
-  rerun thestorm with a colour shift (or dereddened input) before using its
+  rerun thestorm with a color shift (or dereddened input) before using its
   metallicities.
 * HB: a mass-loss spread for PARSEC (`hb_spread` should work, since the
   PARSEC HB grid has the same layout; untested).
@@ -423,7 +423,7 @@ popjax's 26). By age it is −0.30 to −0.32 below 3 Gyr, −0.47 to −0.54 at
   its per-bin value is the median Z, so there is no mean-of-Z bias either.
 * **The fixed distance is not the cause.** thestorm holds μ = 18.5
   (`default.in`). Fixing μ = 18.5 and A_V = 0.263 (3.1 × the median
-  catalogue E(B−V)) makes the fit much worse (PLR +11,000, mostly the red
+  catalog E(B−V)) makes the fit much worse (PLR +11,000, mostly the red
   clump and the MS) and the offset slightly larger (−0.46).
 * **The mock test (next section) shows the offset is thestorm's zero
   reddening**, not a popjax bias.
@@ -443,16 +443,16 @@ About 10 core-hours (5 fits of 4–11 min on 32 cores, the grid build, tests).
 ## Mock from thestorm's solution: the [Fe/H] offset is reddening (2026-12-29)
 
 `smash_field55.py mock` puts thestorm's solution (its 51 age bins; each
-bin's mass spread over the popjax [Fe/H] components as a Gaussian centred
+bin's mass spread over the popjax [Fe/H] components as a Gaussian centered
 on log(Z/0.0152) with width σ_Z/(Z ln 10), ≥ 0.05) through popjax's BaSTI
 model (BaSTI mags, fb 0.5, q ≥ 0.1, the `basti_storm` field amplitudes),
 scales it to the data's star count, scores it on the real data, and draws
 a Poisson mock (`mock_hess.npz`); `fit --mock-hess` fits that instead of
-the catalogue.
+the catalog.
 
 **How thestorm treated the photometry.** `default.in` reads the apparent
-catalogue, subtracts distmod = 18.5 and uses `dist_redd = 'O'` at
-[0, 0], i.e. no colour or magnitude shift. `SMASH_Field55_stars_absmag`
+catalog, subtracts distmod = 18.5 and uses `dist_redd = 'O'` at
+[0, 0], i.e. no color or magnitude shift. `SMASH_Field55_stars_absmag`
 is exactly apparent − 18.5 for every star, with no dependence on EBV. So
 thestorm fitted reddened stars (median E(B−V) = 0.085, A_V ≈ 0.26,
 E(g−i) ≈ 0.1) with unreddened models.
@@ -490,7 +490,7 @@ worse (PLR 55,424 vs 34,205) and pushes the SFH old (t50 8.1, t90 at the
 **Conclusion.** The 0.4 dex offset is the reddening: with A_V = 0 a
 redder RGB and MS need more metals, and thestorm's higher Z absorbs
 E(g−i) ≈ 0.1. The popjax metallicities (with A_V fitted, 0.24–0.28,
-consistent with the catalogue's 3.1 × E(B−V) = 0.26) are the ones to use.
+consistent with the catalog's 3.1 × E(B−V) = 0.26) are the ones to use.
 thestorm's cumulative SFH is nonetheless close to popjax's, because the
 age information comes mostly from the turnoff luminosities.
 

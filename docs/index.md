@@ -7,7 +7,7 @@
 # popjax
 
 **Fast, differentiable synthetic stellar populations in JAX for fitting
-colour–magnitude diagrams.**
+color–magnitude diagrams.**
 
 popjax computes the *expected* Hess diagram of a composite stellar
 population directly from isochrones. Instead of drawing a large Monte Carlo
@@ -18,7 +18,7 @@ the two observed magnitudes, where completeness and photometric errors act as
 separable linear operators. Because everything is written in JAX, the model
 is differentiable with respect to every parameter: the star formation history
 (SFH), distance, extinction, IMF slopes, binary fraction and photometric zero
-points can all be fitted together, with gradient-based optimisers and
+points can all be fitted together, with gradient-based optimizers and
 Hamiltonian Monte Carlo (NUTS).
 
 - **Isochrones** on a grid of equivalent evolutionary points (EEPs) from the
