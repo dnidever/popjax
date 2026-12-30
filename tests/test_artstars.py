@@ -215,3 +215,20 @@ def test_empirical_response_needs_stars():
     x = np.arange(100) * 0.02
     with pytest.raises(ValueError):
         empirical_response(x, 0.02, np.array([1.0, 1.1]), np.array([0.0, 0.01]), min_stars=50)
+
+
+def test_extra_sigma_adds_in_quadrature(grid, ast):
+    """extra_sigma convolves the kernels with a Gaussian: the variance grows by extra_sigma**2."""
+    x = grid.b_centers
+    k = np.argmin(np.abs(x - 22.0))
+
+    def sd(R):
+        """Standard deviation [mag] of the summed red-band kernel column at i = 22."""
+        p = np.asarray(R.RB).sum(0)[:, k] if np.asarray(R.RB).ndim == 3 else np.asarray(R.RB)[:, k]
+        p = p / p.sum()
+        mu = np.sum(p * x)
+        return np.sqrt(np.sum(p * (x - mu) ** 2))
+
+    s0 = sd(ast.response(grid))
+    s1 = sd(ast.response(grid, extra_sigma=0.05))
+    assert abs(s1 ** 2 - s0 ** 2 - 0.05 ** 2) < 0.15 * 0.05 ** 2

@@ -545,13 +545,18 @@ class ArtificialStars:
         return np.array(RAs), np.array(RBs)
 
     def response(self, grid, bin_width=0.2, min_stars=50, bandwidth=None, split_edges=DEFAULT_SPLIT,
-                 split_units="sigma", dcolor=0.05, dmag=0.02, smooth_color=0.15, smooth_mag=0.05, faint_zero=True, dtype=None):
+                 split_units="sigma", extra_sigma=0.0, dcolor=0.05, dmag=0.02, smooth_color=0.15, smooth_mag=0.05, faint_zero=True, dtype=None):
         """Build a :class:`~popjax.hess.Response` from these artificial stars.
 
         Parameters
         ----------
         grid : popjax.hess.HessGrid
             The Hess bins and fine grid.
+        extra_sigma : float or tuple of float, optional
+            Additional Gaussian scatter [mag] convolved into the kernels
+            (one value for both bands, or ``(blue, red)``), for broadening
+            that the artificial stars do not contain, e.g. residual
+            differential reddening or model discreteness.  Default 0.
         bin_width, min_stars, bandwidth, split_edges, split_units
             Error-kernel options (see :meth:`kernels` and
             :func:`empirical_response`).  ``split_edges=None`` gives
@@ -572,6 +577,15 @@ class ArtificialStars:
         import jax.numpy as jnp
         dtype = jnp.float32 if dtype is None else dtype
         RA, RB = self.kernels(grid, bin_width, min_stars, bandwidth, split_edges, split_units)
+        sa, sb = (extra_sigma, extra_sigma) if np.isscalar(extra_sigma) else extra_sigma
+        if sa > 0 or sb > 0:            # convolve with an extra Gaussian: R <- G @ R (per class)
+            from .hess import gaussian_response
+            if sa > 0:
+                GA = gaussian_response(grid.a_centers, grid.step, lambda m: sa + 0.0 * m)
+                RA = GA @ RA if RA.ndim == 2 else np.einsum("ij,sjk->sik", GA, RA)
+            if sb > 0:
+                GB = gaussian_response(grid.b_centers, grid.step, lambda m: sb + 0.0 * m)
+                RB = GB @ RB if RB.ndim == 2 else np.einsum("ij,sjk->sik", GB, RB)
         comp = self.completeness(grid, dcolor, dmag, smooth_color, smooth_mag, faint_zero)
         rows, cols, w = Response._rebin(grid)
         return Response(grid, jnp.asarray(RA, dtype), jnp.asarray(RB, dtype), jnp.asarray(comp, dtype),

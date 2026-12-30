@@ -32,6 +32,7 @@ Subcommands:
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import time
@@ -67,6 +68,10 @@ def mag50_from_lf(mag, alpha=2.63):
     return float(m70 - np.interp(0.7, c[::-1], dm[::-1]))
 
 
+# A_band / E(B-V) for DECam g and i (Schlafly & Finkbeiner 2011, R_V = 3.1), used by --deredden
+R_G, R_I = 3.214, 1.592
+
+
 def load_obs(fn):
     from astropy.io import fits
     d = fits.open(fn)[1].data
@@ -85,6 +90,10 @@ def setup(a, edges_gyr=None):
     from popjax.model import CMDModel
 
     obs = load_obs(a.obs)
+    if getattr(a, "deredden", False):  # remove the field's differential reddening (map EBV per star)
+        e0 = float(np.median(obs["ebv"]))
+        obs["g"] = obs["g"] - R_G * (obs["ebv"] - e0)
+        obs["i"] = obs["i"] - R_I * (obs["ebv"] - e0)
     cg, rg = err_poly(obs["g"], obs["gerr"])
     ci, ri = err_poly(obs["i"], obs["ierr"])
     floor = a.err_floor
@@ -110,8 +119,18 @@ def setup(a, edges_gyr=None):
         cols = dict(zip(("a_in", "b_in", "a_out", "b_out"), a.ast_cols)) if a.ast_cols else {}
         ast = ArtificialStars.read(a.ast, **cols)
         split = DEFAULT_SPLIT if a.ast_split is None else (a.ast_split or None)
-        R = Response.from_artificial_stars(hg, ast, split_edges=split)
-        g50 = i50 = None
+        R = Response.from_artificial_stars(hg, ast, split_edges=split, extra_sigma=a.ast_extra_sigma)
+        if a.ast_comp_shift != 0.0:   # move the AST completeness in magnitude at fixed color
+            from scipy.ndimage import shift as nd_shift
+            k = a.ast_comp_shift / hg.step            # comp'(A, B) = comp(A - dm, B - dm)
+            R = dataclasses.replace(R, comp=jnp.asarray(nd_shift(np.asarray(R.comp), (k, k), order=1, mode="nearest"),
+                                                        R.comp.dtype))
+        if a.ast_use != "both":       # hybrids: AST kernels with analytic completeness, or the reverse
+            G = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50),
+                                  wing_frac=a.wing_frac, wing_scale=a.wing_scale)
+            R = dataclasses.replace(R, comp=G.comp) if a.ast_use == "kernels" else dataclasses.replace(G, comp=R.comp)
+        else:
+            g50 = i50 = None
     else:
         R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50),
                               wing_frac=a.wing_frac, wing_scale=a.wing_scale)
@@ -384,6 +403,15 @@ def main():
     ap.add_argument("--ast-split", type=float, nargs="*", default=None,
                     help="dI class edges for correlated errors (default popjax's DEFAULT_SPLIT; give none for "
                          "independent bands)")
+    ap.add_argument("--ast-extra-sigma", type=float, default=0.0,
+                    help="extra Gaussian scatter [mag] convolved into the AST kernels (both bands)")
+    ap.add_argument("--ast-use", choices=("both", "kernels", "comp"), default="both",
+                    help="with --ast: use both AST completeness and kernels, or only the kernels (analytic "
+                         "completeness from --comp-*), or only the completeness (analytic kernels)")
+    ap.add_argument("--ast-comp-shift", type=float, default=0.0,
+                    help="with --ast: shift the AST completeness by this many mag (negative = brighter limit)")
+    ap.add_argument("--deredden", action="store_true",
+                    help="correct each star to the median map E(B-V) of the field (removes differential reddening)")
     ap.add_argument("--comp-alpha", type=float, default=2.63)
     ap.add_argument("--comp-method", choices=["err", "lf"], default="err")
     ap.add_argument("--comp-err", type=float, default=0.2)

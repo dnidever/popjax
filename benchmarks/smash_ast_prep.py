@@ -22,7 +22,7 @@ import json
 import numpy as np
 
 
-def load_complete(fn, sharp=1.0, chi=2.0, gerr=0.41, ierr=0.45):
+def load_complete(fn, sharp=1.0, chi=2.0, gerr=0.41, ierr=0.45, max_dmag=None):
     """Read one SMASH ``*_complete.fits.gz`` table and apply the catalog cuts.
 
     Parameters
@@ -36,6 +36,11 @@ def load_complete(fn, sharp=1.0, chi=2.0, gerr=0.41, ierr=0.45):
     gerr, ierr : float, optional
         Maximum g and i errors [mag], the largest values in the Field 55
         catalog (0.40 and 0.44).  Defaults 0.41 and 0.45.
+    max_dmag : float or None, optional
+        If given, a star counts as recovered only if ``|output - input| <
+        max_dmag`` in both bands (the usual AST criterion, e.g. 0.75 mag),
+        which rejects matches of faint artificial stars to real stars or
+        noise.  Default None (no limit).
 
     Returns
     -------
@@ -50,6 +55,8 @@ def load_complete(fn, sharp=1.0, chi=2.0, gerr=0.41, ierr=0.45):
     rec = ((np.asarray(d["RECOVERED"]) > 0) & (g < 50) & (i < 50)
            & (np.abs(np.asarray(d["SHARP"], float)) < sharp) & (np.asarray(d["CHI"], float) < chi)
            & (np.asarray(d["GERR"], float) <= gerr) & (np.asarray(d["IERR"], float) <= ierr))
+    if max_dmag is not None:
+        rec &= (np.abs(g - g_in) < max_dmag) & (np.abs(i - i_in) < max_dmag)
     return dict(a_in=g_in, b_in=i_in, a_out=np.where(rec, g, 99.999), b_out=np.where(rec, i, 99.999), recovered=rec)
 
 
@@ -62,8 +69,9 @@ def main():
     ap.add_argument("--chi", type=float, default=2.0)
     ap.add_argument("--gerr", type=float, default=0.41)
     ap.add_argument("--ierr", type=float, default=0.45)
+    ap.add_argument("--max-dmag", type=float, default=None, help="recovered only if |out - in| < this in both bands")
     a = ap.parse_args()
-    parts = [load_complete(f, a.sharp, a.chi, a.gerr, a.ierr) for f in a.files]
+    parts = [load_complete(f, a.sharp, a.chi, a.gerr, a.ierr, a.max_dmag) for f in a.files]
     out = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     np.savez_compressed(a.out, **{k: (v.astype(np.float32) if v.dtype.kind == "f" else v) for k, v in out.items()})
 
