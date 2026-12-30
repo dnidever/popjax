@@ -498,3 +498,77 @@ Outputs: `docs/results/smash/mock_*.json`, `fit_/compare_{basti_nat_av0,
 fitmock_av0,fitmock_av0_fix}.json`, `docs/figures/smash/sfh_vs_thestorm_*`.
 About 4 core-hours (3 fits, 3 mocks).
 
+
+## Real artificial-star tests (overnight 2026-12-30)
+
+SMASH has artificial-star tests for this field: Tempest
+`/home/group/davidnidever/smash_asts/GOOD_2/Field55-*/Field55_complete.fits.gz`,
+about 2.3M stars per run. Six runs (synth-M3-EBV and M3B–F) were merged with
+`benchmarks/smash_ast_prep.py`, using the catalog's cuts (|SHARP| < 1,
+CHI < 2, GERR ≤ 0.41, IERR ≤ 0.45) and |Δm| < 0.75. That gives 13.95M input
+stars, 63% recovered. The fits use `--ast FILE` (seven per-star error
+classes by default).
+
+**What the ASTs say:**
+- Completeness is about 0.95 at the bright end, 0.85 at i = 23.25 and 0.77
+  at i = 23.75.
+- Outputs are 0.008–0.010 mag fainter than the inputs in both bands, at all
+  magnitudes.
+- The g and i errors of a star are correlated (r = 0.5–0.7 in the core).
+  This is not chip zero points, whose scatter is 0.002.
+- At the bright end (i < 19) the AST scatter is 0.003–0.004 mag, *below*
+  the catalog formal errors and well below the analytic model's 0.01 floor.
+- At the faint end the scatter is 1.4× (g) to 1.7× (i) the formal errors,
+  plus a blend tail: 3% of stars at i 23.25 are more than 0.3 mag too
+  bright.
+
+**Fits** (BaSTI, same setup as `basti_rw_nat`; all start at μ 18.335,
+A_V 0.24, fb 0.25; PLR by region):
+
+| fit | response | PLR | HB | RC | RGB | MS | μ | fb |
+|---|---|---|---|---|---|---|---|---|
+| `basti_rw_nat` | analytic (wings 0.1×5, comp −0.4) | 34,205 | 2,431 | 663 | 2,205 | 17,888 | 18.335 | 0.25 |
+| `basti_rw_nat_imf` | analytic, free IMF | 34,125 | 2,424 | 669 | 2,229 | 17,756 | 18.333 | 0.25 |
+| `basti_ast7c` | AST | 49,392 | 2,788 | 1,786 | 3,013 | 28,751 | 18.276 | 0.16 |
+| `basti_ast7c_imf` | AST, free IMF | 47,813 | 2,883 | 1,915 | 3,171 | 26,606 | 18.264 | 0.13 |
+| `basti_hyb_k` | AST kernels, analytic completeness | 43,935 | 3,058 | 1,784 | 2,865 | 23,089 | 18.262 | 0.14 |
+| `basti_hyb_c` | analytic kernels, AST completeness | 39,012 | 2,371 | 628 | 2,327 | 22,520 | 18.344 | 0.25 |
+| `basti_ast7c_x01_db` | AST, debiased, +0.01 extra σ | 48,567 | 2,942 | 1,639 | 2,947 | 28,277 | 18.268 | 0.12 |
+| `basti_ast_s0.75` | AST, debiased, deviations × 0.75 | 51,472 | 2,493 | 879 | 2,437 | 33,231 | 18.328 | 0.25 |
+| `basti_ast_s0.6` | AST, debiased, deviations × 0.6 | 58,924 | 2,512 | 835 | 2,379 | 40,738 | 18.353 | 0.30 |
+
+Shifting the AST completeness by −0.2 or −0.4 mag (`--ast-comp-shift`)
+gives 51.1k and 47.8k, and dereddening the catalog star by star
+(`--deredden`) helps neither response (34.3k analytic, 50.0k AST).
+
+**What this means:**
+1. **The analytic response, tuned to this catalog, still fits best.** The
+   AST response is worse by about 14k in PLR, most of it on the faint MS.
+2. **Both halves of the AST response hurt:** the kernels cost about 10k and
+   the completeness about 5k.
+3. **The AST kernels pull μ to 18.26 and halve fb.** Shrinking the
+   deviations by 0.75 brings μ, fb and the RC back to the analytic values,
+   but the MS gets worse. The faint AST kernels are not simply too broad.
+4. **The faint-MS luminosity-function residual is the same in every AST
+   fit:** data/model 1.11 at i 22.25 and 0.86 at 23.25, against 1.06 and
+   0.94 for the analytic fit. Neither a free IMF (α₂ = 1.76) nor a
+   completeness shift removes it. The ASTs predict more faint stars than the
+   catalog has.
+5. **The likely cause is that these ASTs do not represent the catalog
+   stars.** For example, the injected stars may add crowding, the star
+   list may have been selected differently, or the input magnitudes may be
+   on a slightly different system: the uniform 0.01 mag offset points the
+   same way. This needs the SMASH AST setup (injection density, which
+   catalog the matching was against) to settle.
+6. **The popjax AST machinery itself is validated:** synthetic ASTs
+   reproduce a Monte Carlo truth to L1 0.04–0.06, and 1M synthetic ASTs
+   from the analytic model reproduce the analytic response to L1 0.001.
+
+New options in `benchmarks/smash_field55.py`: `--ast-use
+{both,kernels,comp}` (hybrids), `--ast-comp-shift`, `--ast-debias`,
+`--ast-scale`, `--ast-extra-sigma`, `--deredden`. fast_fit is
+start-dependent with AST responses: from μ = 18.5 it sticks at μ 18.52,
+fb 1.0 (PLR 50k). Start near the analytic solution. Outputs:
+`docs/results/smash/{fit,compare}_basti_{ast*,hyb*,rw_nat_imf}.json`,
+`docs/results/ast/field55_resid_{hybrid,scale}.json`. About 350
+core-hours since midnight, mostly the 7-class fits.

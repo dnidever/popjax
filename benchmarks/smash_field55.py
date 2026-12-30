@@ -118,6 +118,15 @@ def setup(a, edges_gyr=None):
         from popjax.artstars import DEFAULT_SPLIT, ArtificialStars
         cols = dict(zip(("a_in", "b_in", "a_out", "b_out"), a.ast_cols)) if a.ast_cols else {}
         ast = ArtificialStars.read(a.ast, **cols)
+        if a.ast_debias or a.ast_scale != 1.0:
+            # debias: remove the bright-star median offset (output - input) in each band;
+            # scale: shrink (or stretch) every star's deviation about that offset by ast_scale
+            ok = ast.recovered & (ast.b_in < 21.0)
+            dA, dB = np.median((ast.a_out - ast.a_in)[ok]), np.median((ast.b_out - ast.b_in)[ok])
+            keep = 0.0 if a.ast_debias else 1.0
+            s = a.ast_scale
+            ast = ArtificialStars(ast.a_in, ast.b_in, ast.a_in + keep * dA + s * (ast.a_out - ast.a_in - dA),
+                                  ast.b_in + keep * dB + s * (ast.b_out - ast.b_in - dB), recovered=ast.recovered)
         split = DEFAULT_SPLIT if a.ast_split is None else (a.ast_split or None)
         R = Response.from_artificial_stars(hg, ast, split_edges=split, extra_sigma=a.ast_extra_sigma)
         if a.ast_comp_shift != 0.0:   # move the AST completeness in magnitude at fixed color
@@ -405,6 +414,10 @@ def main():
                          "independent bands)")
     ap.add_argument("--ast-extra-sigma", type=float, default=0.0,
                     help="extra Gaussian scatter [mag] convolved into the AST kernels (both bands)")
+    ap.add_argument("--ast-debias", action="store_true",
+                    help="with --ast: subtract the median output - input offset of stars with input i < 21")
+    ap.add_argument("--ast-scale", type=float, default=1.0,
+                    help="with --ast: multiply each star's output - input deviation (about the median offset) by this")
     ap.add_argument("--ast-use", choices=("both", "kernels", "comp"), default="both",
                     help="with --ast: use both AST completeness and kernels, or only the kernels (analytic "
                          "completeness from --comp-*), or only the completeness (analytic kernels)")

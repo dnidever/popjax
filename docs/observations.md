@@ -159,6 +159,15 @@ fits, use `split_edges=None` when `summary()` shows little correlation.
 `benchmarks/smash_ast_prep.py` converts SMASH FAKERED tables
 (`FieldNN_complete.fits.gz`) to that input, with the catalog's quality cuts.
 
+**Check that the ASTs match the catalog.** An AST response is only as good
+as the match between the artificial and real stars. For SMASH Field 55 the
+real ASTs fit worse than the analytic response tuned to the catalog (PLR
+49k vs 34k). The ASTs predict more faint stars than the catalog has, and
+their bright-end scatter (0.003 mag) is below the catalog's. See
+[the Field 55 notes](smash_field55.md). The fit script's `--ast-use
+kernels|comp` options (hybrids with the analytic response) help find which
+part disagrees.
+
 ## Templates
 
 Fixed Hess diagrams, such as a Milky Way foreground from a Galactic model or
