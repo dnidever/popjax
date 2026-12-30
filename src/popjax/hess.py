@@ -110,7 +110,7 @@ def deposit_cic(a, b, w, a0, b0, step, na, nb):
     return out.reshape(na, nb)
 
 
-@dataclass
+@dataclass(eq=False)
 class HessGrid:
     """Observed Hess bins plus the fine (A, B) grid used internally.
 
@@ -205,7 +205,21 @@ class HessGrid:
     color_edges: np.ndarray = field(init=False)
     mag_edges: np.ndarray = field(init=False)
 
+    def _key(self):
+        """tuple: the constructor arguments, which fully define the grid."""
+        return (tuple(self.color_range), self.dcolor, tuple(self.mag_range), self.dmag, self.blue, self.red,
+                self.mag_band, self.step, self.pad)
+
+    def __eq__(self, other):
+        """Two grids are equal when they were built with the same arguments."""
+        return isinstance(other, HessGrid) and self._key() == other._key()
+
+    def __hash__(self):
+        """Hash of the constructor arguments, so a grid can be static JAX pytree data."""
+        return hash(self._key())
+
     def __post_init__(self):
+        """Build the Hess bin edges and the fine-grid origin and size."""
         self.color_edges = np.arange(self.color_range[0], self.color_range[1] + 0.5 * self.dcolor, self.dcolor)
         self.mag_edges = np.arange(self.mag_range[0], self.mag_range[1] + 0.5 * self.dmag, self.dmag)
         c0, c1 = self.color_edges[0], self.color_edges[-1]

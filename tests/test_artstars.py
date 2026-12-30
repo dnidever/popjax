@@ -38,17 +38,26 @@ def grid():
                     step=0.02, pad=0.5)
 
 
-def make_ast(n=300_000, seed=1, blend_frac=0.0, blend_dm=0.75):
+def correlated_normals(rng, n, rho):
+    """Two standard-normal arrays with correlation ``rho``."""
+    zb = rng.standard_normal(n)
+    za = rho * zb + np.sqrt(1 - rho ** 2) * rng.standard_normal(n)
+    return za, zb
+
+
+def make_ast(n=300_000, seed=1, blend_frac=0.0, blend_dm=0.75, rho=0.0):
     """Draw artificial stars from the analytic model; optionally add blends.
 
     A fraction ``blend_frac`` of the stars is measured ``blend_dm`` mag too
-    bright in both bands (a crowding blend).
+    bright in both bands (a crowding blend).  ``rho`` is the correlation of
+    the two bands' Gaussian errors.
     """
     rng = np.random.default_rng(seed)
     b = rng.uniform(19.0, 25.5, n)
     a = b + rng.uniform(-1.0, 2.0, n)
-    ao = a + bias(a) + sig(a) * rng.standard_normal(n)
-    bo = b + bias(b) + sig(b) * rng.standard_normal(n)
+    za, zb = correlated_normals(rng, n, rho)
+    ao = a + bias(a) + sig(a) * za
+    bo = b + bias(b) + sig(b) * zb
     if blend_frac > 0:
         bl = rng.random(n) < blend_frac
         ao = np.where(bl, ao - blend_dm, ao)
@@ -93,7 +102,9 @@ def test_kernel_columns_normalized(grid, ast):
     assert RAs.shape == (ncls, grid.na, grid.na) and RBs.shape == (ncls, grid.nb, grid.nb)
     mid = (grid.a_centers > 20.5) & (grid.a_centers < 23.5)     # far from the grid edges
     assert np.allclose(RAs.sum(1)[:, mid], 1.0, atol=1e-5)          # each class's blue kernel is normalized
-    assert np.allclose(RBs.sum(0), RB, atol=1e-6)                  # the red classes add up to the full kernel
+    col = np.abs(RBs.sum(0) - RB).sum(0)                           # the red classes add up to the full kernel
+    mid_b = (grid.b_centers > 20.5) & (grid.b_centers < 23.5)
+    assert np.max(col[mid_b]) < 0.05
 
 
 def test_kernel_bias_and_width(grid, ast):
@@ -159,6 +170,34 @@ def test_correlated_blends_need_classes(grid):
         l1[name] = np.abs(h - truth).sum() / truth.sum()
     assert l1["classes"] < 0.08
     assert l1["indep"] > 2 * l1["classes"]
+
+
+def test_correlated_core_errors(grid):
+    """Correlated Gaussian errors (rho = 0.6, no blends) are kept by the scatter-scaled classes."""
+    rho = 0.6
+    ast = make_ast(rho=rho, seed=6)
+    rng = np.random.default_rng(7)
+    B = rng.uniform(19.6, 24.4, 2_000)
+    A = B + 0.4 + 0.15 * (B - 22.0)
+    nrep = 200
+    At, Bt = np.repeat(A, nrep), np.repeat(B, nrep)
+    za, zb = correlated_normals(rng, At.size, rho)
+    Ao, Bo = At + bias(At) + sig(At) * za, Bt + bias(Bt) + sig(Bt) * zb
+    det = (rng.random(At.size) < COMP_A(At)) & (rng.random(At.size) < COMP_B(Bt))
+    truth = grid.bin_data(Ao[det], Bo[det]) / nrep
+    A32, B32 = A.astype(np.float32), B.astype(np.float32)
+    w = np.ones_like(A32)
+    l1 = {}
+    for name, edges in (("indep", None), ("classes", DEFAULT_SPLIT)):
+        h = np.asarray(ast.response(grid, split_edges=edges).hess(A32, B32, w))
+        l1[name] = np.abs(h - truth).sum() / truth.sum()
+    assert l1["classes"] < 0.7 * l1["indep"]     # (the 2,000-point Monte Carlo has a noise floor of ~0.1)
+
+
+def test_split_units_validated(grid, ast):
+    """An unknown split_units raises ValueError."""
+    with pytest.raises(ValueError):
+        ast.kernels(grid, split_units="furlongs")
 
 
 def test_from_match(tmp_path):

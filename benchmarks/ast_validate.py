@@ -26,7 +26,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
-from test_artstars import COMP_A, COMP_B, bias, make_ast, sig  # noqa: E402
+from test_artstars import COMP_A, COMP_B, bias, correlated_normals, make_ast, sig  # noqa: E402
 
 from popjax.hess import HessGrid, Response  # noqa: E402
 
@@ -39,13 +39,16 @@ def main():
     ap.add_argument("--blend", type=float, default=0.0, help="fraction of blends in the ASTs")
     ap.add_argument("--split", type=float, nargs="*", default=None,
                     help="dB class edges (default: popjax's DEFAULT_SPLIT; give none for independent errors)")
+    ap.add_argument("--rho", type=float, default=0.0, help="correlation of the two bands' Gaussian errors")
+    ap.add_argument("--units", choices=("sigma", "mag"), default="sigma", help="units of the --split edges")
     ap.add_argument("--bandwidth", type=float, default=None, help="kernel smoothing width [mag] (default: automatic)")
     a = ap.parse_args()
 
     hg = HessGrid(color_range=(-0.5, 1.5), dcolor=0.05, mag_range=(19.0, 24.5), dmag=0.1, step=0.02, pad=0.5)
-    ast = make_ast(a.nast, blend_frac=a.blend)
+    ast = make_ast(a.nast, blend_frac=a.blend, rho=a.rho)
     kw = {} if a.split is None else dict(split_edges=(a.split or None))
     kw["bandwidth"] = a.bandwidth
+    kw["split_units"] = a.units
     Ra = Response.from_artificial_stars(hg, ast, **kw)
     Rg = Response.gaussian(hg, sig, sig, comp_blue=COMP_A, comp_red=COMP_B, bias_blue=bias, bias_red=bias)
 
@@ -63,15 +66,16 @@ def main():
     # Monte Carlo truth: observe every point nrep times with the AST error model (blends shift both bands)
     nrep = 200
     At, Bt = np.repeat(Ap, nrep), np.repeat(Bp, nrep)
-    Ao = At + bias(At) + sig(At) * rng.standard_normal(At.size)
-    Bo = Bt + bias(Bt) + sig(Bt) * rng.standard_normal(Bt.size)
+    za, zb = correlated_normals(rng, At.size, a.rho)
+    Ao = At + bias(At) + sig(At) * za
+    Bo = Bt + bias(Bt) + sig(Bt) * zb
     if a.blend > 0:
         bl = rng.random(At.size) < a.blend
         Ao, Bo = np.where(bl, Ao - 0.75, Ao), np.where(bl, Bo - 0.75, Bo)
     det = (rng.random(At.size) < COMP_A(At)) & (rng.random(At.size) < COMP_B(Bt))
     h_mc = hg.bin_data(Ao[det], Bo[det]) / nrep
     l1 = lambda h: float(np.abs(h - h_mc).sum() / h_mc.sum())
-    res = dict(nast=a.nast, blend=a.blend, split=a.split, nclass=int(Ra.RA.shape[0]) if Ra.RA.ndim == 3 else 1, comp_mean_abs_err=float(cerr.mean()), comp_max_abs_err=float(cerr.max()),
+    res = dict(nast=a.nast, blend=a.blend, rho=a.rho, units=a.units, split=a.split, nclass=int(Ra.RA.shape[0]) if Ra.RA.ndim == 3 else 1, comp_mean_abs_err=float(cerr.mean()), comp_max_abs_err=float(cerr.max()),
                ast_total_ratio=float(h_ast.sum() / h_mc.sum()), ast_l1=l1(h_ast), gaussian_l1=l1(h_gau),
                summary=ast.summary(edges=np.arange(19.0, 25.6, 1.0)))
     print(json.dumps(res, indent=1))

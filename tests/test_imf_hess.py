@@ -83,3 +83,16 @@ def test_gaussian_response_wings():
     assert np.isclose(p1[:, j].sum(), 1.0, atol=1e-6) and np.isclose(p0[:, j].sum(), 1.0, atol=1e-6)
     far = np.abs(x - x[j]) > 0.3          # > 6 core sigma: only the wings reach
     assert np.isclose(p1[far, j].sum(), 0.2 * 0.1336, rtol=0.05) and p0[far, j].sum() < 1e-6   # 0.2 * P(|z| > 1.5)
+
+
+def test_response_is_a_jit_argument():
+    """A Response can be passed to a jitted function (its HessGrid is hashable static data)."""
+    import jax
+    from popjax.hess import HessGrid, Response
+    hg = HessGrid(color_range=(-0.5, 1.5), dcolor=0.1, mag_range=(18.0, 22.0), dmag=0.1, step=0.05, pad=0.3)
+    hg2 = HessGrid(color_range=(-0.5, 1.5), dcolor=0.1, mag_range=(18.0, 22.0), dmag=0.1, step=0.05, pad=0.3)
+    assert hg == hg2 and hash(hg) == hash(hg2)
+    R = Response.gaussian(hg, lambda m: 0.02 + 0 * m, lambda m: 0.02 + 0 * m)
+    H = jax.numpy.ones((hg.na, hg.nb), jax.numpy.float32)
+    tot = jax.jit(lambda r, h: r.apply(h).sum())(R, H)
+    assert float(tot) > 0

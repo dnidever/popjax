@@ -15,10 +15,11 @@ into the two ingredients of a :class:`~popjax.hess.Response`:
   carry the faint-end bias, the asymmetric bright tail from blends and any
   other non-Gaussian shape that the ASTs show.
 
-Crowding makes the errors of the two bands correlated (a blend brightens
-a star in both bands).  To keep that, the artificial stars are split into a
-few classes by their red-band error, and the response becomes a short sum
-of separable terms, ``X = sum_s RA[s] @ (H * comp) @ RB[s].T``
+The errors of the two bands are correlated: crowding and sky errors add a
+shared part to the ordinary scatter, and a blend brightens a star in both
+bands.  To keep that, the artificial stars are split into a few classes by
+their red-band error (in units of its local scatter), and the response
+becomes a short sum of separable terms, ``X = sum_s RA[s] @ (H * comp) @ RB[s].T``
 (:meth:`ArtificialStars.kernels`).  With ``split_edges=None`` it is a
 single term, i.e. independent errors.  :meth:`ArtificialStars.summary`
 reports the correlation of the two bands' errors per magnitude bin.
@@ -42,9 +43,10 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter, gaussian_filt
 
 __all__ = ["ArtificialStars", "empirical_response", "DEFAULT_SPLIT"]
 
-#: Default interior edges [mag] of the classes of red-band error used to keep
-#: the correlation between the two bands' errors (see ArtificialStars.kernels).
-DEFAULT_SPLIT = (-0.3, -0.1, -0.03, 0.03, 0.1, 0.3)
+#: Default interior edges of the classes of red-band error used to keep the
+#: correlation between the two bands' errors, in units of the local robust
+#: scatter (see ArtificialStars.kernels).
+DEFAULT_SPLIT = (-3.0, -1.5, -0.5, 0.5, 1.5, 3.0)
 MIN_BW = 0.15    # floor of the automatic kernel smoothing width, in fine-grid steps
 
 
@@ -183,6 +185,88 @@ def empirical_response(centers, step, x_in, dx, bin_width=0.2, min_stars=50, ban
     inside = (rows >= 0) & (rows < n)
     R[rows[inside], cols[inside]] = P[inside]
     return R
+
+
+def _local_stats(x, d, x_eval, bin_width=0.2, min_stars=50):
+    """Local median and robust sigma of ``d`` as functions of ``x``, evaluated at ``x_eval``.
+
+    Parameters
+    ----------
+    x : ndarray, shape ``(nstar,)``
+        Input magnitudes [mag].
+    d : ndarray, shape ``(nstar,)``
+        Errors (output - input) [mag].
+    x_eval : array_like
+        Magnitudes at which to evaluate the statistics [mag].
+    bin_width : float, optional
+        Node spacing and half-width of the windows [mag].  Windows with
+        fewer than ``min_stars`` stars are widened up to 8 times.
+    min_stars : int, optional
+        Minimum number of stars per node.
+
+    Returns
+    -------
+    med, sig : ndarray
+        Median and robust sigma (1.4826 x MAD) of ``d`` [mag], linearly
+        interpolated between nodes (constant beyond the end nodes), with the
+        shape of ``x_eval``.
+    """
+    nodes = np.arange(x.min(), x.max() + 0.5 * bin_width, bin_width)
+    order = np.argsort(x)
+    xs, ds = x[order], d[order]
+    keep, med, sig = [], [], []
+    for c in nodes:
+        for widen in (1, 2, 4, 8):
+            lo, hi = np.searchsorted(xs, [c - widen * bin_width, c + widen * bin_width])
+            if hi - lo >= min_stars:
+                break
+        if hi - lo < min_stars:
+            continue
+        v = ds[lo:hi]
+        m = np.median(v)
+        keep.append(c)
+        med.append(m)
+        sig.append(1.4826 * np.median(np.abs(v - m)))
+    if not keep:
+        raise ValueError(f"no input-magnitude node has {min_stars} artificial stars")
+    return np.interp(x_eval, keep, med), np.interp(x_eval, keep, sig)
+
+
+def _class_fractions(x, cls, ncls, x_eval, bin_width=0.2):
+    """Fraction of stars in each class as a smooth function of input magnitude.
+
+    Parameters
+    ----------
+    x : ndarray, shape ``(nstar,)``
+        Input magnitudes [mag].
+    cls : ndarray of int, shape ``(nstar,)``
+        Class index (0 .. ncls-1) of each star.
+    ncls : int
+        Number of classes.
+    x_eval : ndarray, shape ``(n,)``
+        Magnitudes at which to evaluate the fractions [mag].
+    bin_width : float, optional
+        Half-width of the triangular weights in magnitude [mag].
+
+    Returns
+    -------
+    ndarray, shape ``(ncls, n)``
+        ``P(class | x)`` at each ``x_eval``; the columns sum to 1.  Beyond
+        the range of ``x`` the end values are used.
+    """
+    nodes = np.arange(x.min(), x.max() + 0.5 * bin_width, bin_width)
+    # triangular-weight histogram: linear interpolation of each star between its two nodes
+    t = np.clip((x - nodes[0]) / bin_width, 0, nodes.size - 1)
+    j = np.minimum(np.floor(t).astype(int), nodes.size - 2) if nodes.size > 1 else np.zeros(x.size, int)
+    f = t - j
+    cnt = np.zeros((ncls, nodes.size))
+    np.add.at(cnt, (cls, j), 1 - f)
+    if nodes.size > 1:
+        np.add.at(cnt, (cls, j + 1), f)
+    tot = cnt.sum(0)
+    ok = tot > 0
+    frac = cnt[:, ok] / tot[ok]
+    return np.array([np.interp(x_eval, nodes[ok], fr) for fr in frac])
 
 
 class ArtificialStars:
@@ -372,24 +456,26 @@ class ArtificialStars:
             out = np.where(Mf > m_in.max(), 0.0, out)
         return np.clip(out, 0.0, 1.0)
 
-    def kernels(self, grid, bin_width=0.2, min_stars=50, bandwidth=None, split_edges=DEFAULT_SPLIT):
+    def kernels(self, grid, bin_width=0.2, min_stars=50, bandwidth=None, split_edges=DEFAULT_SPLIT,
+                split_units="sigma"):
         """Error kernels ``(RA, RB)`` of the two bands on the fine grid of ``grid``.
 
         With ``split_edges=None`` the two bands are independent and each
         kernel is a single matrix.  Otherwise the artificial stars are split
-        into classes by their red-band error ``dB = b_out - b_in`` (edges
-        ``split_edges``, plus -inf and +inf), and the kernels become stacks
-        with one pair per class ``s``:
+        into classes ``s`` by their red-band error ``dB = b_out - b_in``, and
+        the kernels become stacks with one pair per class:
 
-        * ``RB[s][k', k]`` = P(observed in cell k' and dB in class s | true B_k),
-          so ``sum_s RB[s]`` is the full red-band kernel;
-        * ``RA[s][k', k]`` = P(observed in cell k' | true A_k, dB in class s),
-          from only the stars in that class.
+        * ``RB[s][k', k]`` = P(observed in cell k' and in class s | true B_k)
+          = ``pi_s(B_k)`` x the dB distribution of the class-s stars, so
+          ``sum_s RB[s]`` is the full red-band kernel;
+        * ``RA[s][k', k]`` = P(observed in cell k' | true A_k, class s), from
+          only the stars in that class.
 
-        The response is then ``sum_s RA[s] @ (H * comp) @ RB[s].T``, which
-        keeps the correlation between the two bands' errors that crowding
-        produces (a blend that makes a star brighter in i makes it brighter
-        in g too), at the cost of one matrix pair per class.
+        The response is then ``sum_s RA[s] @ (H * comp) @ RB[s].T``.  It keeps
+        the correlation between the two bands' errors: both the shared part
+        of the ordinary scatter (in the SMASH Field 55 ASTs the g and i errors
+        correlate at 0.5-0.6 per star) and blends, which make a star brighter
+        in both bands.  The cost is one matrix pair per class.
 
         Parameters
         ----------
@@ -397,12 +483,21 @@ class ArtificialStars:
             The Hess bins and fine grid.
         bin_width, min_stars, bandwidth
             Passed to :func:`empirical_response` for each band and class.
+            ``bin_width`` and ``min_stars`` also set the nodes at which the
+            class fractions and the local median and scatter of dB are
+            measured.
         split_edges : sequence of float or None, optional
-            Interior class edges in dB [mag].  Default
-            ``DEFAULT_SPLIT = (-0.3, -0.1, -0.03, 0.03, 0.1, 0.3)``.  None
-            means a single class (independent errors).  A class with too few
-            stars for :func:`empirical_response` uses the blue-band kernel of
-            all stars.
+            Interior class edges.  Default ``DEFAULT_SPLIT = (-3, -1.5, -0.5,
+            0.5, 1.5, 3)`` (in units of the local scatter, see
+            ``split_units``).  None means a single class (independent
+            errors).  A class with too few stars for
+            :func:`empirical_response` uses the kernel of all stars.
+        split_units : {"sigma", "mag"}, optional
+            ``"sigma"`` (default): the edges are in units of the local robust
+            scatter of dB about its local median, both measured as functions
+            of the input B, so the classes follow the errors from the bright
+            end (mmag) to the faint end (tenths of a mag), and blends fall in
+            the outer classes.  ``"mag"``: the edges are in dB itself [mag].
 
         Returns
         -------
@@ -410,36 +505,54 @@ class ArtificialStars:
             Blue-band kernel(s), observed cell x true cell.
         RB : ndarray, shape ``(nb, nb)`` or ``(nclass, nb, nb)``
             Red-band kernel(s).
+
+        Raises
+        ------
+        ValueError
+            If ``split_units`` is not ``"sigma"`` or ``"mag"``.
         """
         r = self.recovered
         a, da = self.a_in[r], self.a_out[r] - self.a_in[r]
         b, db = self.b_in[r], self.b_out[r] - self.b_in[r]
         kw = dict(bin_width=bin_width, min_stars=min_stars, bandwidth=bandwidth)
         RA = empirical_response(grid.a_centers, grid.step, a, da, **kw)
+        RB = empirical_response(grid.b_centers, grid.step, b, db, **kw)
         if split_edges is None:
-            return RA, empirical_response(grid.b_centers, grid.step, b, db, **kw)
+            return RA, RB
+        if split_units == "sigma":      # standardized red-band error
+            med, sig = _local_stats(b, db, b, bin_width, min_stars)
+            z = (db - med) / np.maximum(sig, 1e-4)
+        elif split_units == "mag":
+            z = db
+        else:
+            raise ValueError(f"split_units must be 'sigma' or 'mag', not {split_units!r}")
         e = np.concatenate([[-np.inf], np.sort(np.asarray(split_edges, float)), [np.inf]])
+        cls = np.digitize(z, e[1:-1])                      # class index 0 .. nclass-1 of each star
+        pi = _class_fractions(b, cls, len(e) - 1, grid.b_centers, bin_width)   # (nclass, nb)
         RAs, RBs = [], []
-        for lo, hi in zip(e[:-1], e[1:]):
-            sel = (db >= lo) & (db < hi)
+        for k in range(len(e) - 1):
+            sel = cls == k
             try:
                 ra = empirical_response(grid.a_centers, grid.step, a[sel], da[sel], **kw)
             except ValueError:          # too few stars in this class: fall back to all stars
                 ra = RA
-            rb = empirical_response(grid.b_centers, grid.step, b, db, window=(lo, hi), **kw)
+            try:
+                rb = empirical_response(grid.b_centers, grid.step, b[sel], db[sel], **kw)
+            except ValueError:
+                rb = RB
             RAs.append(ra)
-            RBs.append(rb)
+            RBs.append(rb * pi[k][None, :])                # column k' scaled by P(class | true B)
         return np.array(RAs), np.array(RBs)
 
     def response(self, grid, bin_width=0.2, min_stars=50, bandwidth=None, split_edges=DEFAULT_SPLIT,
-                 dcolor=0.05, dmag=0.02, smooth_color=0.15, smooth_mag=0.05, faint_zero=True, dtype=None):
+                 split_units="sigma", dcolor=0.05, dmag=0.02, smooth_color=0.15, smooth_mag=0.05, faint_zero=True, dtype=None):
         """Build a :class:`~popjax.hess.Response` from these artificial stars.
 
         Parameters
         ----------
         grid : popjax.hess.HessGrid
             The Hess bins and fine grid.
-        bin_width, min_stars, bandwidth, split_edges
+        bin_width, min_stars, bandwidth, split_edges, split_units
             Error-kernel options (see :meth:`kernels` and
             :func:`empirical_response`).  ``split_edges=None`` gives
             independent errors in the two bands (one matrix pair, the
@@ -458,7 +571,7 @@ class ArtificialStars:
         from .hess import Response
         import jax.numpy as jnp
         dtype = jnp.float32 if dtype is None else dtype
-        RA, RB = self.kernels(grid, bin_width, min_stars, bandwidth, split_edges)
+        RA, RB = self.kernels(grid, bin_width, min_stars, bandwidth, split_edges, split_units)
         comp = self.completeness(grid, dcolor, dmag, smooth_color, smooth_mag, faint_zero)
         rows, cols, w = Response._rebin(grid)
         return Response(grid, jnp.asarray(RA, dtype), jnp.asarray(RB, dtype), jnp.asarray(comp, dtype),

@@ -90,13 +90,20 @@ What is measured:
   smoothed and interpolated between nodes. The kernels are not Gaussian:
   they carry the faint-end bias, the bright tail from blends and any other
   shape the ASTs show.
-* **Correlated errors**: crowding makes a star brighter in both bands at
-  once. Independent per-band kernels cannot describe this, and they turn a
-  blend into a color error. The stars are therefore split into classes by
-  their red-band error (edges `DEFAULT_SPLIT = (-0.3, -0.1, -0.03, 0.03,
-  0.1, 0.3)` mag), and the response becomes a short sum of separable terms,
-  `sum_s RA[s] @ (H * comp) @ RB[s].T`. `split_edges=None` gives
-  independent bands.
+* **Correlated errors**: the errors of the two bands are correlated. Part
+  of the ordinary scatter is shared: in the SMASH Field 55 ASTs the g and i
+  errors correlate at 0.5-0.6 per star at i = 19-23. Blends make a star
+  brighter in both bands at once. Independent per-band kernels cannot
+  describe either, and they turn a blend into a color error. The stars are
+  therefore split into classes by their red-band error, measured in units
+  of its local robust scatter about the local median (edges
+  `DEFAULT_SPLIT = (-3, -1.5, -0.5, 0.5, 1.5, 3)`). The classes follow the
+  errors from mmag at the bright end to tenths of a mag at the faint end,
+  and blends fall in the outer classes. The response becomes a short sum of
+  separable terms, `sum_s RA[s] @ (H * comp) @ RB[s].T`, in which `RB[s]`
+  carries the fraction of stars in class s and `RA[s]` the blue-band errors
+  of those stars. `split_edges=None` gives independent bands, and
+  `split_units="mag"` takes the edges in magnitudes instead.
 
 `ast.summary()` lists, per magnitude bin:
 
@@ -109,25 +116,30 @@ What is measured:
 `docs/results/ast/`):
 
 * 300,000 artificial stars are drawn from known magnitude-dependent
-  Gaussian errors, with a faint-end bias and logistic completeness. One
-  set has no blends; the other has 10% blends that are 0.75 mag too bright
-  in both bands.
+  Gaussian errors, with a faint-end bias and logistic completeness.
+* The variants are: with or without 10% blends (0.75 mag too bright in both
+  bands), and with or without a correlation of 0.6 between the two bands'
+  Gaussian errors.
 * A toy population is passed through each response and compared with a
   direct Monte Carlo of the same error model.
 * The table gives the L1 difference of the Hess diagrams, relative to the
   total:
 
-| ASTs | analytic Gaussian | AST, independent bands | AST, classes (default) | AST classes, 50k stars |
-|---|---|---|---|---|
-| no blends | 0.042 | 0.044 | 0.044 | 0.048 |
-| 10% blends | 0.099 (no blend term) | 0.294 | 0.044 | 0.050 |
+| ASTs | independent bands | classes in mag (7) | classes in sigma (7, default) |
+|---|---|---|---|
+| plain | 0.043 | 0.043 | 0.043 |
+| 10% blends | 0.294 | 0.043 | 0.042 |
+| correlation 0.6 | 0.173 | 0.094 | 0.061 |
+| both | 0.366 | 0.088 | 0.060 |
 
 * 0.04 is the floor set by the deposition on the fine grid: the exact
   analytic response reaches the same value.
+* More classes in sigma bring the correlated cases to 0.056 (9 classes) and
+  0.054 (11). Six classes give 0.063.
 * The completeness map is good to 0.003 on average (0.008 with 50,000
   stars).
 * With blends, independent kernels are worse than ignoring the blends
-  altogether. The classes remove the problem.
+  altogether.
 
 ```{figure} figures/ast_kernels.png
 :width: 90%
@@ -144,6 +156,8 @@ fits, use `split_edges=None` when `summary()` shows little correlation.
 
 `benchmarks/smash_field55.py` takes `--ast FILE` (and `--ast-cols`,
 `--ast-split`) to use ASTs in the Field 55 fit.
+`benchmarks/smash_ast_prep.py` converts SMASH FAKERED tables
+(`FieldNN_complete.fits.gz`) to that input, with the catalog's quality cuts.
 
 ## Templates
 

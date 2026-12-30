@@ -221,8 +221,9 @@ def build_eep_grid_mist(isodir, min_logage=7.0, max_logage=10.2,
     segments : sequence of (tuple, int), optional
         Segment table (see :mod:`popjax.eep`).  Default
         ``popjax.eep.PARSEC_SEGMENTS`` (481 EEPs, up to the RGB tip).
-        Labels are computed with ``mist_labels`` defaults (``hb=False``),
-        so the table can use only labels 1, 2 and 3.
+        If the table uses any label above 3 (e.g.
+        ``popjax.eep.MIST_HB_SEGMENTS``), the isochrones are labeled with
+        ``mist_labels(..., hb=True)`` so the post-RGB phases are included.
     pattern : str, optional
         Glob pattern for the files in ``isodir``.  Default ``"*.iso.cmd"``.
 
@@ -270,6 +271,8 @@ def build_eep_grid_mist(isodir, min_logage=7.0, max_logage=10.2,
     >>> grid = EEPGrid.from_dict(build_eep_grid_mist("MIST_v1.2_DECam"))
     """
     files = sorted(glob.glob(os.path.join(isodir, pattern)))
+    # label the post-RGB phases only if the segment table asks for them (labels 4-6)
+    hb = any(any(x > 3 for x in labels) for labels, _ in segments)
     per_feh = []
     for fn in files:
         hdr, blocks = read_iso_cmd(fn)
@@ -288,7 +291,7 @@ def build_eep_grid_mist(isodir, min_logage=7.0, max_logage=10.2,
         bl = {round(float(b["log10_isochrone_age_yr"][0]), 4): b for b in blocks}
         for i, a in enumerate(la):
             b = bl[a]
-            lab = mist_labels(b["EEP"], b["log_Teff"], b["log_L"], b["phase"])
+            lab = mist_labels(b["EEP"], b["log_Teff"], b["log_L"], b["phase"], hb=hb)
             mg = {"MBOL": MBOL_SUN - 2.5 * b["log_L"], "FEH": b["Fe_H"], **{n: b[n] for n in bands}}
             v, mv = iso_to_eep(b["initial_mass"], b["log_Teff"], b["log_L"], b["log_g"], b["star_mass"],
                                lab, mags=mg, segments=segments)

@@ -452,6 +452,9 @@ def build_eep_grid_parsec(table, min_logage=7.05, magnames=("DECAM_GMAG", "DECAM
         good = [k for k in range(len(la)) if (k, j) not in badset]
         lo = max([k for k in good if k < i], default=None)
         hi = min([k for k in good if k > i], default=None)
+        if lo is None and hi is None:   # nothing to fill from at this [M/H]
+            raise ValueError(f"[M/H] {mh[j]}: no age could be resampled, so fill_bad cannot fill it "
+                             f"(first error: {bad[0][2]})")
         if lo is None or hi is None:
             k = hi if lo is None else lo
             values[i, j], mags[i, j] = values[k, j], mags[k, j]
