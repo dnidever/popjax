@@ -17,6 +17,13 @@ The most used names are importable from the top-level package
    :members: HessGrid, Response, gaussian_response, deposit_cic, poisson_lnlike, poisson_lr
 ```
 
+## Artificial-star tests
+
+```{eval-rst}
+.. automodule:: popjax.artstars
+   :members: ArtificialStars, empirical_response, DEFAULT_SPLIT
+```
+
 ## Fitting
 
 ```{eval-rst}

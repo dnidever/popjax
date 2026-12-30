@@ -21,6 +21,9 @@ Initial mass function
 Hess diagrams and likelihoods
     :class:`HessGrid`, :class:`Response`, :func:`poisson_lnlike`,
     :func:`poisson_lr`.
+Artificial-star tests
+    :class:`ArtificialStars` (completeness and error kernels from ASTs or
+    crowding files).
 CMD model
     :class:`CMDModel`, :func:`components_grid`.
 Fitting
@@ -37,5 +40,6 @@ from .bc import BCTable  # noqa: F401
 from .tracks import TrackSet, make_isochrones, build_eep_grid_tracks  # noqa: F401
 from .imf import PowerLawIMF, kroupa, salpeter  # noqa: F401
 from .hess import HessGrid, Response, poisson_lnlike, poisson_lr  # noqa: F401
+from .artstars import ArtificialStars  # noqa: F401
 from .model import CMDModel, components_grid  # noqa: F401
 from .fit import Posterior, map_fit, nuts, laplace, fisher, BasisExpansion, fast_fit, check_surrogate  # noqa: F401

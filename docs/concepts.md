@@ -38,8 +38,9 @@ five steps:
 5. **Deposition and response.** Each point's weight is deposited by
    cloud-in-cell assignment on a fine grid in the two *true* magnitudes. The
    completeness multiplies that grid, the photometric errors blur it with one
-   1-D kernel per band, and the result is re-binned exactly to the Hess
-   bins. See [](observations.md).
+   1-D kernel per band (or a short sum of such pairs, for the correlated
+   errors measured by artificial-star tests), and the result is re-binned
+   exactly to the Hess bins. See [](observations.md).
 
 All five steps are linear in the masses and smooth in the non-linear
 parameters, so `model.hess` and `model.basis` can be differentiated with

@@ -29,6 +29,9 @@ Stage 1: isochrone representation; stage 2 (started): deposition engine.
   `popjax.model.CMDModel`): SFH components + IMF + binaries + distance +
   extinction + errors/completeness -> expected Hess diagram, differentiable
   end to end. See `docs/deposition_engine.md`.
+* Artificial-star tests (`popjax.artstars.ArtificialStars`): completeness and
+  non-Gaussian error kernels from ASTs or MATCH-style crowding files, with
+  the correlated errors of blends. See `docs/observations.md`.
 * Fitting (`popjax.fit`): Poisson posterior over SFH masses, distance, A_V,
   IMF slopes and binary fraction; MAP (EM + L-BFGS + Fisher scoring) and
   blackjax NUTS with Laplace preconditioning. `fast_fit` samples the same

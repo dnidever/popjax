@@ -369,18 +369,23 @@ class Response:
     the response can be applied to a total model or to one basis diagram per
     SFH component.
 
-    Usually built with :meth:`gaussian`.  The constructor takes the
-    matrices directly, so kernels measured from artificial-star tests can be
-    used instead (they must have the same shapes and meaning).
+    Usually built with :meth:`gaussian` (analytic errors and completeness)
+    or :meth:`from_artificial_stars` (measured from artificial-star tests).
+    The constructor also takes the matrices directly (they must have the
+    shapes and meaning below).
 
     Parameters
     ----------
     grid : HessGrid
         The Hess bins and fine grid.
-    RA : jax.Array, shape ``(na, na)``
+    RA : jax.Array, shape ``(na, na)`` or ``(nclass, na, na)``
         Error kernel of the blue band, ``RA[k', k]`` = probability that a
         star with true A in fine cell ``k`` is observed in cell ``k'``.
-    RB : jax.Array, shape ``(nb, nb)``
+        A stack of kernels (with ``RB`` stacked the same way) gives
+        correlated errors as a sum of separable terms,
+        ``sum_s RA[s] @ H @ RB[s].T`` (see
+        :meth:`popjax.artstars.ArtificialStars.kernels`).
+    RB : jax.Array, shape ``(nb, nb)`` or ``(nclass, nb, nb)``
         The same for the red band.
     comp : jax.Array, shape ``(na, nb)``
         Completeness (detection probability, 0-1) on the true fine grid.
@@ -418,8 +423,8 @@ class Response:
     >>> model = R.hess(A, B, w)  # doctest: +SKIP
     """
     grid: HessGrid
-    RA: jnp.ndarray            # (na, na) observed x true
-    RB: jnp.ndarray            # (nb, nb)
+    RA: jnp.ndarray            # (na, na) observed x true, or (nclass, na, na)
+    RB: jnp.ndarray            # (nb, nb), or (nclass, nb, nb)
     comp: jnp.ndarray          # (na, nb) completeness on the true fine grid
     rebin_rows: jnp.ndarray    # (nnz,) fine-cell index (flattened)
     rebin_cols: jnp.ndarray    # (nnz,) Hess bin index (flattened)
@@ -499,6 +504,31 @@ class Response:
         return cls(grid, jnp.asarray(RA, dtype), jnp.asarray(RB, dtype), jnp.asarray(comp, dtype),
                    jnp.asarray(rows), jnp.asarray(cols), jnp.asarray(w, dtype))
 
+    @classmethod
+    def from_artificial_stars(cls, grid: HessGrid, ast, **kwargs):
+        """Completeness and error kernels measured from artificial-star tests.
+
+        Parameters
+        ----------
+        grid : HessGrid
+            The Hess bins and fine grid.
+        ast : popjax.artstars.ArtificialStars
+            The artificial stars (input and output magnitudes, recovery flag).
+        **kwargs
+            Options of :meth:`popjax.artstars.ArtificialStars.response`
+            (kernel node spacing, smoothing of the completeness map, dtype).
+
+        Returns
+        -------
+        Response
+            The response for ``grid``.
+
+        See Also
+        --------
+        popjax.artstars.ArtificialStars : Readers for AST and crowding files.
+        """
+        return ast.response(grid, **kwargs)
+
     @staticmethod
     def _rebin(grid, nsub=5):
         """Exact-area assignment of fine (A', B') cells to Hess bins.
@@ -530,8 +560,9 @@ class Response:
         """True fine grid (na, nb) -> expected Hess counts (nc, nm).
 
         Applies completeness, the two error kernels and the re-binning:
-        ``X = RA @ (H * comp) @ RB.T``, then sums ``X`` into the Hess bins
-        with the area fractions.
+        ``X = RA @ (H * comp) @ RB.T`` (or, for stacked kernels,
+        ``sum_s RA[s] @ (H * comp) @ RB[s].T``), then sums ``X`` into the
+        Hess bins with the area fractions.
 
         Parameters
         ----------
@@ -544,7 +575,11 @@ class Response:
         jax.Array, shape ``(nc, nm)``
             Expected counts in the observed Hess bins (``grid.shape``).
         """
-        X = self.RA @ (H * self.comp) @ self.RB.T
+        Hc = H * self.comp
+        if self.RA.ndim == 2:
+            X = self.RA @ Hc @ self.RB.T
+        else:   # stacked kernels (correlated errors): sum over classes of RA[s] @ Hc @ RB[s].T
+            X = jnp.einsum("sik,slk->il", jnp.einsum("sij,jk->sik", self.RA, Hc), self.RB)
         x = X.ravel()
         nc, nm = self.grid.shape
         out = jax.ops.segment_sum(x[self.rebin_rows] * self.rebin_w, self.rebin_cols, num_segments=nc * nm)

@@ -16,6 +16,8 @@ Model, chosen to match thestorm's Field 55 run (data/default.in) where it can:
   reddening);
 * photometric errors from the catalog (log10 sigma vs magnitude, cubic,
   like thestorm's errorcoefs) plus a 0.01 mag floor in quadrature;
+* (or, with ``--ast``, completeness and errors from artificial-star tests,
+  :class:`popjax.artstars.ArtificialStars`)
 * logistic completeness (thestorm's form, alpha = 2.63) with its 50% point
   where the catalog error reaches 0.2 mag.  thestorm's own estimate (LF
   peak = 70% completeness, ``--comp-method lf``) gives g50 = 25.13, which
@@ -103,8 +105,16 @@ def setup(a, edges_gyr=None):
     comp = lambda m50: (lambda m: 1.0 / (1.0 + np.exp(a.comp_alpha * (np.asarray(m) - m50))))
     hg = HessGrid(color_range=tuple(a.color_range), dcolor=a.dcolor, mag_range=tuple(a.mag_range), dmag=a.dmag,
                   blue="DECam_g", red="DECam_i", step=a.step, pad=1.0)
-    R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50),
-                          wing_frac=a.wing_frac, wing_scale=a.wing_scale)
+    if getattr(a, "ast", None):     # completeness and errors from artificial-star tests
+        from popjax.artstars import DEFAULT_SPLIT, ArtificialStars
+        cols = dict(zip(("a_in", "b_in", "a_out", "b_out"), a.ast_cols)) if a.ast_cols else {}
+        ast = ArtificialStars.read(a.ast, **cols)
+        split = DEFAULT_SPLIT if a.ast_split is None else (a.ast_split or None)
+        R = Response.from_artificial_stars(hg, ast, split_edges=split)
+        g50 = i50 = None
+    else:
+        R = Response.gaussian(hg, mk_sigma(cg, rg), mk_sigma(ci, ri), comp_blue=comp(g50), comp_red=comp(i50),
+                              wing_frac=a.wing_frac, wing_scale=a.wing_scale)
     data = np.asarray(hg.bin_data(obs["g"], obs["i"]))
     if getattr(a, "mock_hess", None):              # fit a mock Hess diagram instead of the data
         data = np.asarray(np.load(a.mock_hess)["data"], float)
@@ -366,6 +376,14 @@ def main():
     ap.add_argument("--err-floor", type=float, default=0.01)
     ap.add_argument("--wing-frac", type=float, default=0.0, help="fraction of stars in a broad error component")
     ap.add_argument("--wing-scale", type=float, default=3.0, help="sigma multiplier of the broad component")
+    ap.add_argument("--ast", default=None,
+                    help="artificial-star file (MATCH .fake, FITS, .npz or ASCII table); replaces the analytic "
+                         "errors and completeness")
+    ap.add_argument("--ast-cols", nargs=4, default=None, metavar=("G_IN", "I_IN", "G_OUT", "I_OUT"),
+                    help="column names in --ast (default a_in b_in a_out b_out)")
+    ap.add_argument("--ast-split", type=float, nargs="*", default=None,
+                    help="dI class edges for correlated errors (default popjax's DEFAULT_SPLIT; give none for "
+                         "independent bands)")
     ap.add_argument("--comp-alpha", type=float, default=2.63)
     ap.add_argument("--comp-method", choices=["err", "lf"], default="err")
     ap.add_argument("--comp-err", type=float, default=0.2)

@@ -28,7 +28,9 @@ Hamiltonian Monte Carlo (NUTS).
 - **Deposition engine**: IMF weights, unresolved binaries with a mass-ratio
   distribution, HB mass-loss spread, extinction, magnitude-dependent errors
   with optional bias and non-Gaussian wings, completeness, and fixed
-  templates such as a Galactic foreground.
+  templates such as a Galactic foreground. Completeness and errors can also
+  come straight from artificial-star tests or crowding files, including the
+  correlated errors of blends.
 - **Fitting**: a Poisson posterior with priors on the SFH, MAP and NUTS on
   the exact model, and `fast_fit`, which samples the same posterior on a
   quadratic surrogate in minutes.

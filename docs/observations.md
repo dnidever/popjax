@@ -60,12 +60,90 @@ for uncrowded fields.
 
 ## Artificial-star tests
 
-The response is a set of plain arrays (`RA`, `RB`, `comp` and the re-binning
-matrix), so completeness and error kernels measured from artificial-star
-tests can replace the analytic ones: the recovered fraction as a function of
-input (g, i) gives `comp`, and the distribution of recovered − input
-magnitudes in bins of input magnitude gives the columns of `RA` and `RB`.
-A loader for artificial-star and crowding files is planned.
+Completeness and errors measured from artificial-star tests (ASTs) or a
+crowding file replace the analytic ones through
+{class}`~popjax.artstars.ArtificialStars`:
+
+```python
+from popjax import ArtificialStars, Response
+
+ast = ArtificialStars.from_match("field.fake")          # in1 in2 out1-in1 out2-in2 (99.99 = lost)
+# or: ArtificialStars.read("asts.fits", a_in="g_in", b_in="i_in", a_out="g_out", b_out="i_out")
+# or: ArtificialStars(g_in, i_in, g_out, i_out, recovered=flag)
+R = Response.from_artificial_stars(hg, ast)              # drop-in for Response.gaussian
+model = CMDModel(grid, bct, R, comps)
+```
+
+The input magnitudes must be apparent magnitudes in the same system as the
+data. The recovered stars must pass the same quality cuts as the catalog.
+The inputs should cover the whole fine grid, and in particular reach fainter
+than the faint Hess limit by at least the grid's `pad`.
+
+What is measured:
+
+* **Completeness**: the recovered fraction as a function of the input
+  (color, magnitude). It is smoothed with a Gaussian (0.15 mag in color,
+  0.05 mag in magnitude by default), interpolated to the fine (A, B) grid,
+  and set to zero fainter than the faintest input star.
+* **Error kernels**: for each band, the histogram of `output - input` of
+  the recovered stars, at nodes every 0.2 mag of input magnitude, lightly
+  smoothed and interpolated between nodes. The kernels are not Gaussian:
+  they carry the faint-end bias, the bright tail from blends and any other
+  shape the ASTs show.
+* **Correlated errors**: crowding makes a star brighter in both bands at
+  once. Independent per-band kernels cannot describe this, and they turn a
+  blend into a color error. The stars are therefore split into classes by
+  their red-band error (edges `DEFAULT_SPLIT = (-0.3, -0.1, -0.03, 0.03,
+  0.1, 0.3)` mag), and the response becomes a short sum of separable terms,
+  `sum_s RA[s] @ (H * comp) @ RB[s].T`. `split_edges=None` gives
+  independent bands.
+
+`ast.summary()` lists, per magnitude bin:
+
+* the completeness;
+* the bias and robust scatter of each band;
+* the fraction of stars more than 0.3 mag too bright;
+* the correlation of the two bands' errors.
+
+**Validation** (`benchmarks/ast_validate.py`, results in
+`docs/results/ast/`):
+
+* 300,000 artificial stars are drawn from known magnitude-dependent
+  Gaussian errors, with a faint-end bias and logistic completeness. One
+  set has no blends; the other has 10% blends that are 0.75 mag too bright
+  in both bands.
+* A toy population is passed through each response and compared with a
+  direct Monte Carlo of the same error model.
+* The table gives the L1 difference of the Hess diagrams, relative to the
+  total:
+
+| ASTs | analytic Gaussian | AST, independent bands | AST, classes (default) | AST classes, 50k stars |
+|---|---|---|---|---|
+| no blends | 0.042 | 0.044 | 0.044 | 0.048 |
+| 10% blends | 0.099 (no blend term) | 0.294 | 0.044 | 0.050 |
+
+* 0.04 is the floor set by the deposition on the fine grid: the exact
+  analytic response reaches the same value.
+* The completeness map is good to 0.003 on average (0.008 with 50,000
+  stars).
+* With blends, independent kernels are worse than ignoring the blends
+  altogether. The classes remove the problem.
+
+```{figure} figures/ast_kernels.png
+:width: 90%
+
+Red-band error kernels from 300,000 artificial stars with 10% blends
+(solid) and the Gaussian part of the input errors (dotted). The kernels
+keep the faint-end bias and the blend peak near -0.75 mag.
+```
+
+**Cost**: on the SMASH Field 55 fine grid (1320 x 1000 cells, 32 CPU
+cores), one response evaluation takes 13 ms with a single kernel pair and
+about 60 ms with the 7 default classes (gradients are similar). For large
+fits, use `split_edges=None` when `summary()` shows little correlation.
+
+`benchmarks/smash_field55.py` takes `--ast FILE` (and `--ast-cols`,
+`--ast-split`) to use ASTs in the Field 55 fit.
 
 ## Templates
 
