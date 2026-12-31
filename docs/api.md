@@ -10,6 +10,13 @@ The most used names are importable from the top-level package
    :members: CMDModel, components_grid
 ```
 
+## Milky Way foreground
+
+```{eval-rst}
+.. automodule:: popjax.milkyway
+   :members: MilkyWayModel, galaxy_template, density, feh_mean, line_of_sight, radec_to_lb, JURIC08
+```
+
 ## Hess diagrams and the observational response
 
 ```{eval-rst}

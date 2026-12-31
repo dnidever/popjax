@@ -24,7 +24,11 @@ Model, chosen to match thestorm's Field 55 run (data/default.in) where it can:
   agrees, but i50 = 23.05, 1.2 mag brighter than the error-based 24.27:
   in i the LF peak is the stellar luminosity function itself, not
   incompleteness;
-* the foreground as a fixed template with a free amplitude.
+* the foreground as a fixed template with a free amplitude: thestorm's
+  field CMD (``--foreground field``, optionally cut into pieces), or the
+  popjax Milky Way model (``--foreground mw``: thin disk, thick disk and
+  halo templates from :mod:`popjax.milkyway`, Juric et al. 2008 structure),
+  optionally with a smooth background-galaxy template (``--galaxies``).
 
 Subcommands:
   fit      build the model, fast_fit (surrogate NUTS), write samples and JSON
@@ -78,7 +82,57 @@ def load_obs(fn):
     g, i = np.asarray(d["G"], float), np.asarray(d["I"], float)
     ge, ie = np.asarray(d["GERR"], float), np.asarray(d["IERR"], float)
     ok = np.isfinite(g) & np.isfinite(i) & (g < 50) & (i < 50)
-    return dict(g=g[ok], i=i[ok], gerr=ge[ok], ierr=ie[ok], ebv=np.asarray(d["EBV"], float)[ok])
+    return dict(g=g[ok], i=i[ok], gerr=ge[ok], ierr=ie[ok], ebv=np.asarray(d["EBV"], float)[ok],
+                ra=np.asarray(d["RA"], float)[ok], dec=np.asarray(d["DEC"], float)[ok])
+
+
+def footprint_area(ra, dec, cell=0.02):
+    """Solid angle (deg**2) of a catalog's footprint: the number of occupied cells of ``cell`` deg.
+
+    Cells are square in (RA cos(Dec_0), Dec) about the median position; a
+    cell counts if it holds at least one star.  Edge cells count in full,
+    which overestimates the area by about ``perimeter * cell / 2``.
+    """
+    ra0, dec0 = np.median(ra), np.median(dec)
+    x = ((ra - ra0 + 180) % 360 - 180) * np.cos(np.radians(dec0))
+    k = np.unique(np.stack([np.floor(x / cell), np.floor((dec - dec0) / cell)]).astype(np.int64), axis=1)
+    return float(k.shape[1] * cell ** 2)
+
+
+def mw_templates(a, grid, bct, R, obs):
+    """Milky Way foreground templates (thin disk, thick disk, halo) for the field, plus info.
+
+    The line of sight is the catalog's median (RA, Dec), the solid angle its
+    footprint (or ``--mw-area``), and the dust A_V ``--mw-av`` (default
+    ``--av``) in a layer of scale height ``--mw-hdust``.  The populations use
+    the main model's EEP grid, photometry, IMF breaks and binary q range.
+    """
+    from popjax.milkyway import MilkyWayModel, radec_to_lb
+    l, b = radec_to_lb(float(np.median(obs["ra"])), float(np.median(obs["dec"])))
+    area = a.mw_area or footprint_area(obs["ra"], obs["dec"])
+    av = a.av if a.mw_av is None else a.mw_av
+    t0 = time.time()
+    galaxy = None
+    if getattr(a, "mw_params", None):   # override the JURIC08 defaults: {"thick": {"H": 700.0}, ...}
+        import copy
+        from popjax.milkyway import JURIC08
+        over = json.load(open(a.mw_params)) if os.path.exists(a.mw_params) else json.loads(a.mw_params)
+        over = over.get("params", over)
+        galaxy = copy.deepcopy(JURIC08)
+        for n, kv in over.items():
+            galaxy["components"][n].update({k: float(v) for k, v in kv.items()})
+    mw = MilkyWayModel(grid, bct, R, float(l), float(b), area, galaxy=galaxy, av=av, h_dust=a.mw_hdust,
+                       nfeh=a.mw_nfeh, nsub=2, nq=10, qmin=a.qmin, fb=a.mw_fb, photometry=a.photometry)
+    T = mw.templates()
+    info = dict(mw_l=float(l), mw_b=float(b), mw_area_deg2=area, mw_av=av, mw_hdust=a.mw_hdust,
+                mw_names=mw.names, mw_counts=T.sum((1, 2)).tolist(),
+                mw_mass_cone=mw.mass_shell.sum(1).tolist(), mw_rho0=[mw.galaxy["components"][n]["rho0"] for n in mw.names],
+                mw_galaxy={n: {k: v for k, v in c.items() if k != "kind"} for n, c in mw.galaxy["components"].items()},
+                mw_build_seconds=time.time() - t0)
+    np.savez_compressed(os.path.join(a.outdir, "mw_templates.npz"), templates=T, names=np.array(mw.names),
+                        shell_dmod=mw.shell_dmod, mass_shell=mw.mass_shell,
+                        shell_counts=np.asarray(mw.B.sum((-1, -2)) * mw.density_profile()[:, None, :]))
+    return T, info, mw
 
 
 def setup(a, edges_gyr=None):
@@ -146,30 +200,42 @@ def setup(a, edges_gyr=None):
     data = np.asarray(hg.bin_data(obs["g"], obs["i"]))
     if getattr(a, "mock_hess", None):              # fit a mock Hess diagram instead of the data
         data = np.asarray(np.load(a.mock_hess)["data"], float)
-    # foreground template (thestorm's field CMD: absolute = apparent - 18.5)
-    f = fits.open(a.field)[1].data
-    fg, fi = np.asarray(f["G"], float) + 18.5, np.asarray(f["I"], float) + 18.5
-    # optionally split the field into (apparent i) x (g-i) pieces, each with its own amplitude
-    ie = [-np.inf] + list(a.field_split_i) + [np.inf]
-    ce = [-np.inf] + list(a.field_split_gi) + [np.inf]
-    T = []
-    for i0, i1 in zip(ie[:-1], ie[1:]):
-        for c0, c1 in zip(ce[:-1], ce[1:]):
-            sel = (fi >= i0) & (fi < i1) & (fg - fi >= c0) & (fg - fi < c1)
-            if sel.sum() > 0:
-                T.append(CMDModel.template_from_points(R, fg[sel], fi[sel]))
+    grid = EEPGrid.load(a.grid)
+    bct = BCTable.load(a.bc)
+    T, minfo, mw = [], {}, None
+    fg = np.zeros(0)
+    if getattr(a, "foreground", "field") == "field":
+        # foreground template (thestorm's field CMD: absolute = apparent - 18.5)
+        f = fits.open(a.field)[1].data
+        fg, fi = np.asarray(f["G"], float) + 18.5, np.asarray(f["I"], float) + 18.5
+        # optionally split the field into (apparent i) x (g-i) pieces, each with its own amplitude
+        ie = [-np.inf] + list(a.field_split_i) + [np.inf]
+        ce = [-np.inf] + list(a.field_split_gi) + [np.inf]
+        for i0, i1 in zip(ie[:-1], ie[1:]):
+            for c0, c1 in zip(ce[:-1], ce[1:]):
+                sel = (fi >= i0) & (fi < i1) & (fg - fi >= c0) & (fg - fi < c1)
+                if sel.sum() > 0:
+                    T.append(CMDModel.template_from_points(R, fg[sel], fi[sel]))
+    elif a.foreground == "mw":       # physical Milky Way model (popjax.milkyway)
+        os.makedirs(a.outdir, exist_ok=True)
+        Tm, minfo, mw = mw_templates(a, grid, bct, R, obs)
+        T += list(Tm)
+    if getattr(a, "galaxies", False):   # smooth background-galaxy template (popjax.milkyway.galaxy_template)
+        from popjax.milkyway import galaxy_template
+        T.append(galaxy_template(R, mag_slope=a.gal_slope, color_mean=a.gal_color, color_sigma=a.gal_sigma,
+                                 mag_on=a.gal_on))
     T = np.stack(T)
     edges = np.log10(np.array(THESTORM_AGES_GYR if edges_gyr is None else edges_gyr) * 1e9)
     comps = [(float(lo), float(hi), float(fe)) for fe in a.fehs for lo, hi in zip(edges[:-1], edges[1:])]
-    grid = EEPGrid.load(a.grid)
-    bct = BCTable.load(a.bc)
     t0 = time.time()
     model = CMDModel(grid, bct, R, comps, nsub=a.nsub, nq=a.nq, qmin=a.qmin, templates=T,
                      hb_spread=a.hb_spread, hb_nodes=a.hb_nodes, photometry=a.photometry)
+    model.mw = mw                    # the MilkyWayModel (or None), for structural fits (mw_structure.py)
     info = dict(nstars=int(len(obs["g"])), nstars_in_hess=float(data.sum()), g50=g50, i50=i50,
                 err_coef_g=cg.tolist(), err_coef_i=ci.tolist(), err_floor=floor, field_stars=int(len(fg)),
                 field_in_hess=float(T.sum()), ntemplates=int(len(T)), ebv_median=float(np.median(obs["ebv"])), build_seconds=time.time() - t0,
-                hess_shape=list(data.shape), fine_grid=[hg.na, hg.nb], ncomp=len(comps))
+                hess_shape=list(data.shape), fine_grid=[hg.na, hg.nb], ncomp=len(comps),
+                template_counts=T.sum((1, 2)).tolist(), **minfo)
     return model, data, comps, hg, info
 
 
@@ -434,6 +500,21 @@ def main():
     ap.add_argument("--field-split-i", type=float, nargs="*", default=[],
                     help="apparent-i edges splitting the field template into pieces with free amplitudes")
     ap.add_argument("--field-split-gi", type=float, nargs="*", default=[], help="g-i edges, likewise")
+    ap.add_argument("--foreground", choices=("field", "mw"), default="field",
+                    help="field: thestorm's field CMD (--field, --field-split-*); mw: popjax.milkyway model "
+                         "(thin disk, thick disk, halo templates)")
+    ap.add_argument("--mw-area", type=float, default=None, help="field solid angle (deg2); default: catalog footprint")
+    ap.add_argument("--mw-av", type=float, default=None, help="MW dust A_V at infinity (default --av)")
+    ap.add_argument("--mw-hdust", type=float, default=125.0, help="MW dust scale height (pc)")
+    ap.add_argument("--mw-nfeh", type=int, default=5, help="[Fe/H] nodes per MW component")
+    ap.add_argument("--mw-fb", type=float, default=0.3, help="binary fraction of the MW populations")
+    ap.add_argument("--mw-params", default=None,
+                    help="JSON (or file) overriding JURIC08 component parameters, e.g. mw_structure.py output")
+    ap.add_argument("--galaxies", action="store_true", help="add a smooth background-galaxy template")
+    ap.add_argument("--gal-slope", type=float, default=0.35, help="galaxy counts d log N / di (dex/mag)")
+    ap.add_argument("--gal-color", type=float, default=1.4, help="galaxy mean g-i (mag)")
+    ap.add_argument("--gal-sigma", type=float, default=0.5, help="galaxy g-i dispersion (mag)")
+    ap.add_argument("--gal-on", type=float, default=20.0, help="galaxy logistic turn-on i (mag)")
     ap.add_argument("--free-imf", action="store_true")
     ap.add_argument("--fb-sigma", type=float, default=0.0, help="with --free-fb: Normal prior width on fb around --fb")
     ap.add_argument("--fix-dist", action="store_true", help="hold dmod and av fixed at --dmod/--av (as thestorm does)")

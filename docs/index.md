@@ -50,6 +50,7 @@ quickstart
 concepts
 grids
 observations
+milkyway
 fitting_guide
 ```
 

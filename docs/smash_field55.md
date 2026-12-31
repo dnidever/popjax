@@ -572,3 +572,131 @@ fb 1.0 (PLR 50k). Start near the analytic solution. Outputs:
 `docs/results/smash/{fit,compare}_basti_{ast*,hyb*,rw_nat_imf}.json`,
 `docs/results/ast/field55_resid_{hybrid,scale}.json`. About 350
 core-hours since midnight, mostly the 7-class fits.
+
+## Milky Way foreground model (2026-12-30)
+
+thestorm's field CMD is an empirical template. It goes through the response
+like a population, but its shape is fixed, so it cannot follow a change in
+the completeness or error model. With the AST response it fits much worse.
+`popjax.milkyway` replaces it with a physical model of thin-disk,
+thick-disk and halo stars along the line of sight, built from the same
+BaSTI isochrones, IMF and response (see [the Milky Way page](milkyway.md)).
+
+**Setup.** Line of sight (l, b) = (280.80°, −27.25°), from the catalog's
+median position. Footprint 3.07 deg² (occupied 0.02° cells). Dust
+A_V = 0.24 in a 125 pc layer. Galactic binary fraction 0.3 (q ≥ 0.7, as for
+the LMC). Shells 0.25 mag, sub-slices 0.05 mag, 5 [Fe/H] nodes per
+component. Options: `--foreground mw [--galaxies] [--mw-params JSON]`.
+
+The template build takes 43 s (analytic) or 80 s (AST) on 32 cores. At the
+Jurić et al. (2008) defaults the model predicts 87.7k foreground stars in the
+Hess region: thin disk 15.8k, thick disk 35.2k, halo 36.7k. thestorm's field
+CMD fits at 35k.
+
+The fits use the same setup as `basti_rw_nat` (BaSTI, random-walk SFH prior,
+free fb, q ≥ 0.7; the analytic response with wings 0.1 × 5 and completeness
+shift −0.4). All start at μ 18.335, A_V 0.24, fb 0.25. The regions are those
+of `benchmarks/smash_residuals.py`, plus three foreground regions from
+`benchmarks/mw_compare.py`: FR is faint red (1.1 ≤ g−i < 1.9, 22 ≤ i < 23.5),
+BE is the faint blue edge (g−i < 0.25, i ≥ 21), and BR is bright red
+(g−i ≥ 1.4, i < 22). FR and BE overlap MS, so the regions don't add up to the
+total.
+
+| fit | response | foreground (amplitudes) | PLR | HB | RC | RGB | MS | FR | BE | BR | FR d/m | μ | fb | t50 / t90 (Gyr) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `basti_rw_nat` | analytic | thestorm field, 6 pieces (6) | 34,205 | 2,431 | 663 | 2,205 | 17,888 | 4,405 | 6,035 | 7,195 | 1.76 | 18.335 | 0.25 | 6.5 / 12.3 |
+| `mw_nat` | analytic | MW, Jurić (3) | 29,447 | 2,590 | 756 | 2,022 | 16,542 | 2,380 | 5,997 | 4,113 | 1.36 | 18.335 | 0.25 | 6.4 / 12.0 |
+| `mwgal_nat` | analytic | MW + galaxies (4) | 29,102 | 2,582 | 741 | 2,046 | 16,094 | 1,876 | 6,064 | 4,296 | 1.26 | 18.336 | 0.25 | 6.4 / 12.3 |
+| `mwopt_nat` | analytic | MW fitted structure + galaxies (4) | **28,771** | 2,614 | 721 | 2,033 | 15,661 | 1,835 | 6,068 | 4,437 | 1.25 | 18.337 | 0.25 | 6.5 / 12.4 |
+| `basti_ast7c` | AST | thestorm field, 6 pieces (6) | 49,392 | 2,788 | 1,786 | 3,013 | 28,751 | 10,506 | 1,921 | 8,513 | 2.04 | 18.276 | 0.16 | 5.7 / 11.7 |
+| `mw_ast` | AST | MW, Jurić (3) | 34,362 | 3,652 | 1,614 | 2,940 | 17,517 | 1,546 | 1,987 | 3,172 | 1.15 | 18.270 | 0.13 | 5.6 / 11.8 |
+| `mwgal_ast` | AST | MW + galaxies (4) | 34,363 | 3,655 | 1,614 | 2,940 | 17,513 | 1,534 | 1,988 | 3,174 | 1.14 | 18.270 | 0.13 | 5.6 / 11.8 |
+| `mwopt_ast` | AST | MW fitted structure + galaxies (4) | **34,199** | 3,708 | 1,613 | 2,979 | 17,310 | 1,579 | 1,966 | 3,200 | 1.13 | 18.270 | 0.13 | 5.7 / 11.8 |
+
+(thestorm: t50 5.6, t90 12.9 Gyr.) All the analytic Milky Way fits converge
+(`ok` True); the AST ones do not, as before with AST responses.
+
+![Field 55 foreground comparison](figures/smash/mw/mw_compare.png)
+
+*Top: the fitted foreground (templates × MAP amplitudes). Middle: residuals
+(data − model)/√model. Bottom: g−i distributions of data (dots), model
+(lines) and foreground alone (dotted) in three faint i ranges. The columns
+are the six-piece field template and the Milky Way model with fitted
+structure plus galaxies, for the analytic and the AST response.*
+
+**Structure fit.** `benchmarks/mw_structure.py` holds the LMC part at the
+`mwgal_*` MAP and fits the three densities, the two disk scale heights, the
+halo slope and flattening, and the galaxy amplitude with L-BFGS-B. The
+[Fe/H] distributions are held at the Ivezić values. The fitted parameters
+then go back into a full fit (`mwopt_*`, amplitudes ≈ 1.00).
+
+| response | thin ρ₀ (M☉ pc⁻³), H (pc) | thick ρ₀, H; f = thick/thin | halo ρ₀, n, q; halo/thin | ΔPLR (LMC fixed) |
+|---|---|---|---|---|
+| analytic | 0.0202 ± 0.0007, 404 ± 8 | 0.00127 ± 0.0001, 914 ± 38; 6.3% | 1.05e−4, 3.58 ± 0.12, 1.0 (bound); 0.52% | −330 |
+| AST | 0.0366 ± 0.0014, 300 ± 7 | 0.00137 ± 0.0003, 900 ± 99; 3.8% | 1.43e−4, 3.34 ± 0.07, 1.0 (bound); 0.39% | −150 |
+
+Jurić et al. (2008): thin H 300 pc, thick H 900 pc with f = 12%, halo n 2.77,
+q 0.64, halo/thin 0.51%.
+
+**What this shows:**
+1. **The physical model fits better than the empirical template, with fewer
+   amplitudes.** Analytic response: −5,400 in PLR, of which −2,800 is bright
+   red (BR) and −2,600 faint red (FR); the MS improves by 2,200. AST
+   response: −15,200, which removes two-thirds of the AST deficit found
+   above. Much of the earlier "AST response is worse" result was the field
+   template, which cannot follow the AST completeness and kernels. The AST
+   fit is still 5,400 worse than the analytic one; the difference is now in
+   the HB, RC, RGB and MS, not in the foreground.
+2. **The faint-red excess is mostly Milky Way stars.** The FR data/model
+   ratio goes from 1.76 to 1.36 with the Milky Way model alone. The
+   background-galaxy template takes it to 1.25 with the analytic response,
+   where it fits about 6,500 galaxies in the Hess region. With the AST
+   response the galaxy amplitude goes to ~0: the AST kernels' faint tail
+   already supplies those objects, and FR d/m is 1.13.
+3. **The faint blue edge is not foreground.** BE is about 6,000 with every
+   analytic fit and about 2,000 with every AST fit, whatever the foreground.
+   It is the response: the AST kernels' blend tail scatters stars blueward of
+   the MS.
+4. **The Galactic structure is mostly sensible.** The two responses agree on
+   the thick-disk scale height (900 pc, Jurić's value), on a thick-disk
+   fraction of 4–6% (below Jurić's 12%, but within the 4–12% range of the
+   literature; Bland-Hawthorn & Gerhard 2016), and on a halo/thin-disk
+   density ratio of 0.4–0.5% (Jurić: 0.51%). Both want a steeper halo,
+   n ≈ 3.3–3.6, which matches the outer-halo slopes beyond ~25 kpc that
+   dominate this faint, high-latitude field (e.g., Deason et al. 2011). Both
+   push the flattening to spherical. The thin disk is poorly constrained:
+   only its column at a few hundred pc matters, and ρ₀ and H trade off.
+5. **The SFH hardly changes:** t50 and t90 move by ≤ 0.1 Gyr for a given
+   response, and μ, A_V and fb are unchanged. The foreground was not driving
+   the SFH.
+6. **Free metallicities** (thick-disk and halo means also free) lower the
+   PLR by another 2,200 with the analytic response (LMC fixed). They make the
+   thick disk metal-rich (−0.08 + 0.35 e^(−|Z|/1 kpc)) and the halo −0.95.
+   The AST response gives −0.36 and −2.0 instead, and q goes to the 1.2
+   bound. Most of that gain is in the HB region (g−i < 0.85, i 17.8–19.6).
+   There, a stripe of data excess at g−i ≈ 0.8, i 16–18.5 appears in every
+   fit. It is probably Milky Way turnoff and subgiant stars at 2–6 kpc,
+   which a redder (more metal-rich) thick disk would cover. A full fit with
+   the analytic free-metallicity structure (`mwfree_nat`) gets PLR **26,407**
+   (`ok` True; HB 2,072, RC 673, RGB 1,907, MS 14,978, FR 2,039, BR 4,089).
+   That is 2,400 below `mwopt_nat`, with the same μ (18.336), fb (0.25) and
+   t50 / t90 (6.4 / 12.1 Gyr). But a thick disk at about solar [Fe/H] is not
+   physical, and the AST response wants different metallicities, so these
+   values are not adopted. They may be standing in for an old, metal-rich,
+   thicker thin disk, or for color systematics of the isochrones. A thin disk
+   with an age–scale-height relation would be the physical test.
+
+**Remaining foreground residuals (analytic):** the model is too high at
+g−i 1.3–2, i 20.5–22.5 and too low at i > 22.8 for all red colors. The faint
+luminosity function of the red objects is steeper than thin-disk M dwarfs
+plus the halo give. That points to more galaxies, unresolved binaries or
+blends at the faint end, or completeness for red objects. A free galaxy color
+and slope, or a free Milky Way IMF slope (it sets the M-dwarf luminosity
+function), are the next things to try.
+
+Outputs: Tempest `work_smash/{mw,mwgal,mwopt}_{nat,ast}`, `work_smash/mwfree_nat` and
+`work_smash/mwgal_{nat,ast}_struct{,fx}`. Here:
+`docs/results/smash/{fit,compare}_{mw,mwgal,mwopt}_{nat,ast}.json`, `{fit,compare}_mwfree_nat.json`,
+`docs/results/smash/mw_structure_mwgal_{nat,ast}{,_free}.json` and
+`docs/results/smash/mw_compare.json`. About 50 core-hours (mostly the
+AST fits).

@@ -180,4 +180,6 @@ model = CMDModel(grid, bct, R, comps, templates=[T])
 
 The template amplitudes are appended to `mass`. Splitting a foreground into
 pieces in magnitude and color, each with its own amplitude, absorbs errors
-in its shape.
+in its shape. For a physical Galactic foreground (thin disk, thick disk and
+halo integrated along the line of sight through the same response), see
+[the Milky Way foreground](milkyway.md).
