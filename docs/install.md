@@ -1,6 +1,14 @@
 # Installation
 
 popjax needs Python ≥ 3.10, NumPy, SciPy, JAX and Astropy.
+Install the released version from PyPI:
+
+```bash
+pip install popjax            # core engine
+pip install "popjax[fit]"     # plus the fitters
+```
+
+or the development version from GitHub:
 
 ```bash
 git clone https://github.com/dnidever/popjax.git

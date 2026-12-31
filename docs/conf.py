@@ -11,7 +11,7 @@ copyright = "2026, David Nidever"
 try:
     from popjax import __version__ as release
 except Exception:  # pragma: no cover - docs build without the package
-    release = "0.0.1"
+    release = "0.1.0"
 version = release
 
 extensions = [

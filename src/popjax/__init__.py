@@ -34,7 +34,7 @@ Fitting
     :func:`check_surrogate`.
 """
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 from .eep import QUANTITIES, PARSEC_SEGMENTS, PARSEC_HB_SEGMENTS, iso_to_eep, build_eep_grid_parsec  # noqa: F401
 from .isogrid import EEPGrid  # noqa: F401

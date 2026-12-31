@@ -8,3 +8,5 @@ work_tracks/
 work_deposit/
 work_fit/
 docs/_build/
+dist/
+build/

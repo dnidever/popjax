@@ -1,15 +1,28 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "popjax"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Fast, differentiable synthetic stellar populations in JAX for fitting CMDs (SFH, IMF, binaries, isochrone corrections)"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "David Nidever" }]
 requires-python = ">=3.10"
+keywords = ["astronomy", "stellar populations", "color-magnitude diagram", "star formation history", "JAX"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Astronomy",
+]
 dependencies = ["numpy", "scipy", "jax", "astropy"]
 
 [project.optional-dependencies]
@@ -20,6 +33,12 @@ docs = ["sphinx>=7.2", "myst-parser>=2.0", "furo>=2024.1", "sphinx-copybutton>=0
 
 [project.urls]
 Homepage = "https://github.com/dnidever/popjax"
+Source = "https://github.com/dnidever/popjax"
+Issues = "https://github.com/dnidever/popjax/issues"
+Changelog = "https://github.com/dnidever/popjax/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = { attr = "popjax.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

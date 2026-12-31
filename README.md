@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo/popjax_logo.png" alt="popjax logo" width="220"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/dnidever/popjax/main/docs/logo/popjax_logo.png" alt="popjax logo" width="220"></p>
 
 # popjax
 
@@ -48,6 +48,13 @@ Stage 1: isochrone representation; stage 2 (started): deposition engine.
   (run on Tempest, see `benchmarks/tempest/`).
 
 ## Install
+
+```bash
+pip install popjax            # core engine
+pip install "popjax[fit]"     # plus the fitters (optax, blackjax)
+```
+
+For development, from a clone of the repository:
 
 ```bash
 pip install -e ".[dev]"
